@@ -1,6 +1,10 @@
 import os
+import socket  # needed for inet_aton
 import struct
 from scapy.all import Ether, IP, UDP, wrpcap, DNS, DNSRR
+
+# 出力先は実行時のカレントディレクトリに依存させず、このファイルのあるディレクトリ（tests/）にする
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Helper function to create L24 RTP packet
 def create_rtp_l24(seq, ts, payload, src_ip, dst_ip, src_port, dst_port, pt=97, ssrc=0x12345678):
@@ -13,7 +17,7 @@ def create_rtp_l24(seq, ts, payload, src_ip, dst_ip, src_port, dst_port, pt=97, 
            UDP(sport=src_port, dport=dst_port) / \
            (rtp_hdr + payload)
 
-def generate_test_dante_mdns():
+def generate_test_dante_mdns(out_dir=TESTS_DIR):
     print("Generating test_dante_mdns.pcap...")
     packets = []
     
@@ -49,9 +53,9 @@ def generate_test_dante_mdns():
         seq += 1
         rtp_ts += 48
         
-    wrpcap("tests/test_dante_mdns.pcap", packets)
+    wrpcap(os.path.join(out_dir, "test_dante_mdns.pcap"), packets)
 
-def generate_test_igmp_timeout():
+def generate_test_igmp_timeout(out_dir=TESTS_DIR):
     print("Generating test_igmp_timeout.pcap...")
     packets = []
     
@@ -86,10 +90,9 @@ def generate_test_igmp_timeout():
     pkt.time = 125.0
     packets.append(pkt)
     
-    wrpcap("tests/test_igmp_timeout.pcap", packets)
+    wrpcap(os.path.join(out_dir, "test_igmp_timeout.pcap"), packets)
 
-import socket # needed for inet_aton
-def generate_test_payload_errors():
+def generate_test_payload_errors(out_dir=TESTS_DIR):
     print("Generating test_payload_errors.pcap...")
     packets = []
     
@@ -123,7 +126,15 @@ def generate_test_payload_errors():
         seq += 1
         ts += 48
         
-    wrpcap("tests/test_payload_errors.pcap", packets)
+    wrpcap(os.path.join(out_dir, "test_payload_errors.pcap"), packets)
+
+
+# テストが使う生成物の一覧（conftest.py が欠けているものだけ生成する）
+GENERATORS = {
+    "test_dante_mdns.pcap": generate_test_dante_mdns,
+    "test_igmp_timeout.pcap": generate_test_igmp_timeout,
+    "test_payload_errors.pcap": generate_test_payload_errors,
+}
 
 if __name__ == "__main__":
     generate_test_dante_mdns()

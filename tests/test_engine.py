@@ -219,3 +219,32 @@ class TestPcapAnalyzer:
         # (last_query_ts updated or leave_events present)
         igmp = analyzer.igmp
         assert igmp.first_packet_ts > 0 or len(igmp.leave_events) >= 0
+
+
+class TestIGMPCaptureStart:
+    """IGMP パケットが無いキャプチャでも、経過時間をキャプチャ開始から測ること（UNIX 時刻にならないこと）。"""
+
+    def test_elapsed_time_is_measured_from_first_packet_of_any_kind(self):
+        igmp = IGMPAnalyzer()
+        igmp.note_packet(1_796_000_000.0)       # 実キャプチャ相当の UNIX 時刻
+        igmp.note_ipv4()
+        igmp.note_packet(1_796_000_200.0)
+        report = igmp.get_report(current_ts=1_796_000_200.0)
+        assert "200.0 seconds" in report["status_msg"]
+        assert report["is_healthy"] is False
+
+    def test_short_capture_without_igmp_is_only_a_warning(self):
+        igmp = IGMPAnalyzer()
+        igmp.note_packet(1_796_000_000.0)
+        igmp.note_ipv4()
+        report = igmp.get_report(current_ts=1_796_000_010.0)
+        assert report["is_healthy"] is True and "WARN" in report["status_msg"]
+
+    def test_capture_without_ipv4_is_not_applicable(self):
+        # AVB だけのキャプチャ: IGMP は対象外
+        igmp = IGMPAnalyzer()
+        igmp.note_packet(1_796_000_000.0)
+        igmp.note_packet(1_796_000_500.0)
+        report = igmp.get_report(current_ts=1_796_000_500.0)
+        assert report["is_healthy"] is True
+        assert report["status_msg"].startswith("N/A")

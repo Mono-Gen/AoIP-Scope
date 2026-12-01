@@ -170,6 +170,8 @@ class PcapAnalyzer:
 
     def _process_packet(self, ts: float, buf: bytes, offset: int):
         try:
+            # IGMP の経過時間はキャプチャ全体の開始時刻から測る
+            self.igmp.note_packet(ts)
             if len(buf) < 14: return
 
             # Layer 2: AVTP (AVB/Milan) is not IP based
@@ -199,6 +201,7 @@ class PcapAnalyzer:
                     ip_data = dpkt.ip.IP(buf)
 
             if not isinstance(ip_data, dpkt.ip.IP): return
+            self.igmp.note_ipv4()
             
             # Layer 3: IP / IGMP
             if ip_data.p == dpkt.ip.IP_PROTO_IGMP:

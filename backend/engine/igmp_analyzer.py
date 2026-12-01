@@ -1,17 +1,32 @@
 import socket
 import struct
-from typing import List, Dict
+from typing import List, Dict, Optional
 
 class IGMPAnalyzer:
     def __init__(self):
         self.last_query_ts: float = 0.0
-        self.first_packet_ts: float = 0.0
+        # キャプチャ開始時刻。IGMP に限らず最初のパケットで決める（None = まだ1パケットも見ていない）。
+        # 以前は IGMP パケットが来たときだけ設定していたため、IGMP が無いキャプチャでは 0 のままになり、
+        # 経過時間が UNIX 時刻そのもの（約 18 億秒）と表示されていた。
+        self.first_packet_ts: Optional[float] = None
+        self.packets_noted: int = 0
+        self.ipv4_seen: bool = False
         # List of {"ts": float, "src_ip": str, "group_ip": str, "type": str}
         self.leave_events: List[dict] = []
 
+    def note_packet(self, ts: float):
+        """キャプチャ中の全パケットについて呼ぶ（開始時刻を決めるため）。"""
+        self.packets_noted += 1
+        if self.first_packet_ts is None:
+            self.first_packet_ts = ts
+
+    def note_ipv4(self):
+        """IPv4 パケットを見たときに呼ぶ。IPv4 が1つも無いキャプチャ（AVB だけ等）では IGMP の判定自体をしない。"""
+        self.ipv4_seen = True
+
     def process_packet(self, ts: float, src_ip: bytes, igmp_data: bytes):
         if not igmp_data: return
-        if self.first_packet_ts == 0.0:
+        if self.first_packet_ts is None:
             self.first_packet_ts = ts
             
         igmp_type = igmp_data[0]
@@ -59,8 +74,13 @@ class IGMPAnalyzer:
     def get_report(self, current_ts: float) -> dict:
         is_healthy = True
         msg = "OK"
+        if self.packets_noted and not self.ipv4_seen:
+            # IGMP は IPv4 マルチキャストの仕組みなので、IPv4 が無ければ判定の対象外（AVB は MSRP を使う）
+            return {"is_healthy": True, "status_msg": "N/A (no IPv4 traffic in this capture)",
+                    "leave_events": self.leave_events}
         if self.last_query_ts == 0.0:
-            time_since_start = current_ts - self.first_packet_ts
+            start = self.first_packet_ts if self.first_packet_ts is not None else current_ts
+            time_since_start = current_ts - start
             if time_since_start > 120.0: # If we've captured for 2 minutes without a query
                 is_healthy = False
                 msg = f"[CRITICAL] No IGMP Querier found in {time_since_start:.1f} seconds of capture!"

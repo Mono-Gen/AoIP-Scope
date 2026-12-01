@@ -303,3 +303,72 @@ class TestPTPHealth:
         r = p.get_report()
         assert r["is_healthy"] is False
         assert any("500.0 ms" in i for i in r["issues"])
+
+
+# ---------------------------------------------------------------------------
+# 記録時刻のまとめ打ち検出（timestamp_quality）
+# ---------------------------------------------------------------------------
+
+from backend.engine import timestamp_quality as tsq
+
+
+def batched_times(n, nominal_ms, burst, burst_gap_ms=0.005):
+    """burst 個を burst_gap_ms 間隔で詰めて記録し、平均すると公称間隔になるよう次の塊まで空ける。"""
+    t, out = 100.0, []
+    for i in range(n):
+        out.append(t)
+        if (i + 1) % burst:
+            t += burst_gap_ms / 1000
+        else:
+            t += (nominal_ms * burst - burst_gap_ms * (burst - 1)) / 1000
+    return out
+
+
+class TestTimestampQuality:
+    def test_even_spacing_is_not_batched(self):
+        r = tsq.assess([100.0 + i * 0.000125 for i in range(500)], 0.125)
+        assert r["batched"] is False and r["short_gap_fraction"] == 0.0
+        assert r["median_gap_ms"] == pytest.approx(0.125)
+
+    def test_host_batching_is_detected(self):
+        # 実機の AVB キャプチャに近い形: 64 個ずつ 5 us 間隔で記録
+        r = tsq.assess(batched_times(1000, 0.125, burst=64), 0.125)
+        assert r["batched"] is True
+        assert r["short_gap_fraction"] > 0.9
+
+    @pytest.mark.parametrize("short_count,expected", [(49, False), (50, True), (51, True)])
+    def test_boundary_at_half_of_the_gaps(self, short_count, expected):
+        # 100 個の間隔のうち short_count 個を 0.01 ms にし、残りで平均がちょうど公称の 1 ms になるよう埋める
+        # （まとめ打ちは平均レートを変えないので、実際のキャプチャと同じ条件にする）
+        long_gap = (100 * 1.0 - 0.01 * short_count) / (100 - short_count)
+        times, t = [100.0], 100.0
+        for k in range(100):
+            t += (0.01 if k < short_count else long_gap) / 1000
+            times.append(t)
+        assert tsq.assess(times, 1.0)["batched"] is expected
+
+    def test_gap_of_exactly_a_quarter_is_not_short(self):
+        # 「公称の 25% 未満」が短い間隔。ちょうど 25% は短いに数えない（境界は < ）。
+        # 丸め誤差で境界がぶれないよう、2 進で割り切れる値（2^-12 秒刻み）だけで組み立てる
+        unit = 2.0 ** -12                     # 公称の 1/4（秒）
+        times, t = [0.0], 0.0
+        for k in range(100):
+            t += unit if k % 2 == 0 else 7 * unit   # 平均はちょうど公称の 4 * unit
+            times.append(t)
+        r = tsq.assess(times, 4 * unit * 1000)
+        assert r["short_gap_fraction"] == 0.0 and r["batched"] is False
+
+    def test_wrong_nominal_interval_is_not_judged(self):
+        # SDP に a=ptime が無く既定の 1.0 ms が入った、実際は 125 us 間隔のストリーム（監査の指摘）
+        assert tsq.assess([100.0 + i * 0.000125 for i in range(500)], 1.0) is None
+
+    def test_unsorted_timestamps_are_sorted_first(self):
+        times = [100.0 + i * 0.000125 for i in range(500)]
+        times[10], times[11] = times[11], times[10]          # 結合した pcapng で前後した時刻
+        r = tsq.assess(times, 0.125)
+        assert r["batched"] is False and r["median_gap_ms"] > 0
+
+    def test_too_few_packets_or_unknown_interval_is_not_judged(self):
+        assert tsq.assess([100.0 + i * 0.001 for i in range(tsq.MIN_PACKETS - 1)], 1.0) is None
+        assert tsq.assess([100.0 + i * 0.001 for i in range(500)], None) is None
+        assert tsq.assess([100.0 + i * 0.001 for i in range(500)], 0) is None

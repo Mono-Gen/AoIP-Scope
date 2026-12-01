@@ -42,6 +42,16 @@ def capture_notes(analyzer) -> List[str]:
     if analyzer.census.ip_fragments:
         lines.append(f"{analyzer.census.ip_fragments:,} non-first IPv4 fragment(s) are counted under IPv4 but "
                      "not classified by UDP use.")
+    for sid, stream in analyzer.streams.items():
+        tq = stream.stats.get("timestamp_quality") or {}
+        if tq.get("batched"):
+            sid_txt = stream_id_text(sid, stream.metadata.protocol.startswith("AVB"))
+            lines.append(f"Stream {sid_txt}: packet timestamps arrive in bursts "
+                         f"({tq['short_gap_fraction']:.0%} of packet gaps are shorter than a quarter of the "
+                         f"{tq['nominal_interval_ms']:g} ms packet interval; median gap {tq['median_gap_ms']:g} ms). "
+                         "This is most likely the capturing host batching timestamps, in which case jitter reflects "
+                         "the capture rather than the network; a bursting sender or switch can look the same. "
+                         "Confirm with a hardware-timestamped capture.")
     return lines
 
 

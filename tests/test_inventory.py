@@ -350,3 +350,44 @@ class TestFollowUpFixes:
         assert a.packet_errors == {"RTP: RuntimeError: synthetic RTP failure": 4}
         notes = build_inventory(a, path)["notes"]
         assert any("4 packet(s) could not be processed" in n for n in notes)
+
+
+class TestTimestampBatching:
+    def _capture(self, tmp_path, times):
+        path = str(tmp_path / "ts.pcap")
+        write_pcap(path, [(t, make_frame(make_aaf_header(n, n * 125_000, bytes(6 * 2 * 4))))
+                          for n, t in enumerate(times)])
+        a = PcapAnalyzer(path)
+        a.run()
+        return path, a
+
+    def test_batched_capture_is_flagged_everywhere(self, tmp_path):
+        from test_engine import batched_times
+        path, a = self._capture(tmp_path, batched_times(400, 0.125, burst=40))
+        tq = a.streams[STREAM_ID].stats["timestamp_quality"]
+        assert tq["batched"] is True
+        notes = build_inventory(a, path)["notes"]
+        assert any("timestamps arrive in bursts" in n for n in notes)
+
+    def test_even_capture_is_not_flagged(self, tmp_path):
+        path, a = self._capture(tmp_path, [T0 + n * 0.000125 for n in range(400)])
+        assert a.streams[STREAM_ID].stats["timestamp_quality"]["batched"] is False
+        assert not any("arrive in bursts" in n for n in build_inventory(a, path)["notes"])
+
+    def test_console_marks_jitter_and_report_has_the_verdict(self, tmp_path):
+        import io
+        import json
+        from rich.console import Console
+        from backend.ui.console_manager import ConsoleManager
+        from backend.engine.report_generator import ReportGenerator
+        from test_engine import batched_times
+        path, a = self._capture(tmp_path, batched_times(400, 0.125, burst=40))
+        ui = ConsoleManager()
+        buf = io.StringIO()
+        ui.console = Console(file=buf, width=250, color_system=None)
+        ui.show_stream_table(a)
+        out = buf.getvalue()
+        assert "Jitter values marked *" in out
+        name = ReportGenerator.generate(a, output_dir=str(tmp_path))
+        stats = json.loads((tmp_path / name).read_text(encoding="utf-8"))["streams"][f"0x{STREAM_ID:08X}"]["stats"]
+        assert stats["timestamp_quality"]["batched"] is True

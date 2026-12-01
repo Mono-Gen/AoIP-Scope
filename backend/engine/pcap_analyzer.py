@@ -14,6 +14,7 @@ try:
     from .payload_analyzer import PayloadAnalyzer
     from .avtp_parser import AvtpParser, AAF_NSR_HZ, AAF_FORMAT_ENCODING
     from .traffic_census import TrafficCensus
+    from . import timestamp_quality
 except ImportError:
     from models.stream import AudioStream, StreamMetadata, PacketInfo
     from engine.sdp_parser import SdpParser
@@ -24,6 +25,7 @@ except ImportError:
     from engine.payload_analyzer import PayloadAnalyzer
     from engine.avtp_parser import AvtpParser, AAF_NSR_HZ, AAF_FORMAT_ENCODING
     from engine.traffic_census import TrafficCensus
+    from engine import timestamp_quality
 
 class _AvtpPdu:
     """RTP-compatible view of an AVTP PDU so that _analyze_packet_timing can be shared."""
@@ -157,6 +159,9 @@ class PcapAnalyzer:
             # 帯域の数え方はプロトコルで異なり、そのままでは比べられないので基準を明記する。
             # 過去の版と数値を変えないため、計算方法そのものは変えない。
             stream.stats["bandwidth_basis"] = "L2" if is_avb else "L3"
+            # 3. キャプチャ時刻がホストでまとめ打ちされていないか（されていれば Jitter は当てにならない）
+            stream.stats["timestamp_quality"] = timestamp_quality.assess(
+                [p.pcap_ts for p in stream.packets], meta.ptime)
 
     def _run_pcapng(self, f):
         f.seek(0)

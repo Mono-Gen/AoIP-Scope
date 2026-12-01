@@ -94,6 +94,10 @@ class ConsoleManager:
 
                 max_jitter_ms = stream.stats['max_jitter'] * 1000
                 jitter_style = "green" if max_jitter_ms < 2.0 else "yellow" if max_jitter_ms < 5.0 else "red"
+                tq = stream.stats.get("timestamp_quality") or {}
+                # 記録時刻が塊で並ぶときは * を付ける。原因は断定できない（送信側のバーストもあり得る）ので、色は変えない
+                mark = "*" if tq.get("batched") else ""
+                jitter_str = f"[{jitter_style}]{max_jitter_ms:.2f}{mark}[/]"
 
                 name_str = f"\n[dim]{meta.session_name}[/dim]" if meta.session_name else f"\n[dim]{meta.src_mac}[/dim]"
                 src_info = f"{meta.src_ip}{name_str}"
@@ -121,7 +125,7 @@ class ConsoleManager:
                     meta.dst_ip if is_avb else f"{meta.dst_ip}:{meta.dst_port}",
                     fmt_str,
                     dscp_label,
-                    f"[{jitter_style}]{max_jitter_ms:.2f}[/]",
+                    jitter_str,
                     bw_str,
                     f"{len(stream.packets):,}",
                     str(sum(e["count"] for e in stream.error_log)),
@@ -136,6 +140,10 @@ class ConsoleManager:
                 self.console.print("[dim]Bandwidth basis: " +
                                    "; ".join(legend[b] for b in ("L2", "L3") if b in bases) +
                                    ". Preamble, FCS and inter-frame gap are not included.[/dim]")
+            if any((s.stats.get("timestamp_quality") or {}).get("batched") for s in streams.values()):
+                self.console.print("[dim]Jitter values marked *: packet timestamps arrive in bursts, most likely "
+                                   "batched by the capturing host, so the value may reflect the capture rather than "
+                                   "the network. See Capture Notes below.[/dim]")
 
             # QoS alerts detail
             qos_issues = []

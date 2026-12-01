@@ -58,6 +58,8 @@ class PcapAnalyzer:
         self.avtp_skipped: Dict[int, str] = {}
         # AVTP 処理中に起きた想定外の例外: "型: メッセージ" -> 件数
         self.avtp_errors: Dict[str, int] = {}
+        # AVTP 以外のパケット処理で起きた例外: "場所: 型: メッセージ" -> 件数
+        self.packet_errors: Dict[str, int] = {}
         self.total_size = os.path.getsize(pcap_path) if os.path.exists(pcap_path) else 0
 
     def run(self):
@@ -167,7 +169,16 @@ class PcapAnalyzer:
             if self.progress_cb: self.progress_cb(f.tell(), self.total_size)
 
     def _run_pcap_manual(self, f, magic):
-        endian = '<' if magic in (0xA1B2C3D4, 0xA1B23C4D, 0xD4C3B2A1, 0x4D3CB2A1) else '>'
+        # magic はリトルエンディアンとして読んでいる。ファイルがリトルエンディアンなら本来の値
+        # (0xA1B2C3D4 / ナノ秒版 0xA1B23C4D) に、ビッグエンディアンならバイトが逆順の値に見える。
+        if magic in (0xA1B2C3D4, 0xA1B23C4D):
+            endian = '<'
+        elif magic in (0xD4C3B2A1, 0x4D3CB2A1):
+            endian = '>'
+        else:
+            # pcap でも pcapng でもないファイルを推測で読み進めると、でたらめな結果になるので読まない
+            self.read_error = f"not a pcap/pcapng file (unknown magic 0x{magic:08X})"
+            return
         nano_ts = magic in (0xA1B23C4D, 0x4D3CB2A1)  # nanosecond精度PCAP
         f.seek(20)
         # グローバルヘッダの最後の 4 バイトがリンク種別（下位 16 bit。上位は FCS 情報等）
@@ -239,7 +250,9 @@ class PcapAnalyzer:
                 udp = ip_data.data
             else:
                 try: udp = dpkt.udp.UDP(ip_data.data)
-                except Exception: return # Malformed UDP
+                except Exception as e:
+                    self._record_packet_error("UDP header", e)
+                    return
 
             src_mac = eth.src.hex(':')
             dst_mac = eth.dst.hex(':')
@@ -277,8 +290,9 @@ class PcapAnalyzer:
                 self._handle_rtp(ts, udp.data, socket.inet_ntoa(ip_data.src), 
                                 socket.inet_ntoa(ip_data.dst), udp.dport, 
                                 offset + rtp_packet_rel_offset, src_mac, dst_mac, dscp, ttl, vlan_id)
-        except Exception:
-            pass # Ignore individual packet errors and continue
+        except Exception as e:
+            # 1パケットの異常で解析全体は止めないが、種類ごとの件数は残して表示する
+            self._record_packet_error("packet", e)
 
     def _handle_sap(self, data):
         sdp_idx = data.find(b"v=0")
@@ -287,7 +301,16 @@ class PcapAnalyzer:
                 sdp_text = data[sdp_idx:].decode('utf-8', errors='ignore')
                 meta = SdpParser.parse(sdp_text)
                 self.sap_configs[meta.dst_ip] = meta
-            except Exception: pass
+            except Exception as e:
+                self._record_packet_error("SAP/SDP", e)
+
+    PACKET_ERROR_KINDS_LIMIT = 20  # 記録する例外の種類の上限（メモリを際限なく使わないため）
+
+    def _record_packet_error(self, context: str, e: Exception):
+        """握りつぶしていた例外を「どこで・何が」ごとに数える。画面・レポート・インベントリに出す。"""
+        key = f"{context}: {type(e).__name__}: {e}"[:200]
+        if key in self.packet_errors or len(self.packet_errors) < self.PACKET_ERROR_KINDS_LIMIT:
+            self.packet_errors[key] = self.packet_errors.get(key, 0) + 1
 
     def _handle_rtp(self, ts, rtp_buf, src_ip, dst_ip, dport, rtp_offset, src_mac, dst_mac, dscp, ttl, vlan_id):
         try:
@@ -315,8 +338,8 @@ class PcapAnalyzer:
             
             stream = self.streams[ssrc]
             self._analyze_packet_timing(stream, rtp, ts, rtp_offset, ttl)
-        except Exception:
-            pass
+        except Exception as e:
+            self._record_packet_error("RTP", e)
 
     def _handle_dante_unicast(self, ts, udp_buf, src_ip, dst_ip, dport, udp_offset, src_mac, dst_mac, dscp, ttl, vlan_id):
         try:
@@ -363,8 +386,8 @@ class PcapAnalyzer:
                     
             mock_rtp = MockRTP(seq, rtp_ts, udp_buf[9:])
             self._analyze_packet_timing(stream, mock_rtp, ts, udp_offset, ttl)
-        except Exception:
-            pass
+        except Exception as e:
+            self._record_packet_error("Dante unicast", e)
 
     # AVTP: consecutive packets behind the sequence high-water mark before we treat it as a forward jump
     # (a burst loss of 128+ packets looks "behind" in 8-bit modular arithmetic)

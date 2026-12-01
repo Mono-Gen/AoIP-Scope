@@ -37,6 +37,8 @@ def capture_notes(analyzer) -> List[str]:
     if linktype != 1:
         lines.append(f"Link type {linktype} is not Ethernet: the protocol breakdown and the device list are not "
                      "available, only the totals.")
+    for msg, count in getattr(analyzer, "packet_errors", {}).items():
+        lines.append(f"{count:,} packet(s) could not be processed ({clean(msg)})")
     if analyzer.census.ip_fragments:
         lines.append(f"{analyzer.census.ip_fragments:,} non-first IPv4 fragment(s) are counted under IPv4 but "
                      "not classified by UDP use.")

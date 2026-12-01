@@ -42,16 +42,11 @@ Desktop.ini
 *.pcapng
 *.wav
 report_*.json
+*_inventory.txt
 
 
-# Documentation & Internal Tasks (Local only)
-.docs/
-tasks/
-.tasks/
-archives/
-tools/
+# Virtual environment
 venv/
-.agents/
 
 
 # Security

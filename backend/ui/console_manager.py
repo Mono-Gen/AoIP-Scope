@@ -21,7 +21,7 @@ class ConsoleManager:
 
     def print_banner(self, version: str):
         self.console.print(Panel.fit(
-            f"[bold cyan]AoIP-Scope CLI[/bold cyan] v{version}\n[dim]Professional AES67 Diagnostic Tool[/dim]", 
+            f"[bold cyan]AoIP-Scope CLI[/bold cyan] v{version}\n[dim]Professional AoIP & AVB/Milan Diagnostic Tool[/dim]", 
             border_style="blue"
         ))
 
@@ -199,14 +199,15 @@ class ConsoleManager:
         """AVB パケットを解析に使えなかった理由を表示する（ストリームが表に出ない理由を利用者が追えるように）。"""
         # 文言はインベントリ TXT と共通（同じ内容を2か所で組み立てない）
         try:
-            from backend.engine.inventory import avtp_notes
+            from backend.engine.inventory import avtp_notes, capture_notes
         except ImportError:
-            from engine.inventory import avtp_notes
-        lines = avtp_notes(analyzer)
-        if lines:
-            self.console.print(f"\n[bold yellow]{self.safe_warn_icon} AVB/AVTP Decode Notes:[/bold yellow]")
-            for line in lines:
-                self.console.print(f"  [yellow]- {escape(line)}[/yellow]")
+            from engine.inventory import avtp_notes, capture_notes
+        # キャプチャ全体の注意（読み切れない、処理できなかったパケット等）と AVB 固有の注意を分けて出す
+        for title, lines in (("Capture Notes", capture_notes(analyzer)), ("AVB/AVTP Decode Notes", avtp_notes(analyzer))):
+            if lines:
+                self.console.print(f"\n[bold yellow]{self.safe_warn_icon} {title}:[/bold yellow]")
+                for line in lines:
+                    self.console.print(f"  [yellow]- {escape(line)}[/yellow]")
 
     def show_ans_summary(self, ans):
         """Device-reported (.ans) section. Always carries the caveat; never mixed into the measured tables."""

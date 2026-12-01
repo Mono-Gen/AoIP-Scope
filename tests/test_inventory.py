@@ -306,3 +306,47 @@ class TestAuditFindings:
         c = TrafficCensus()
         c.add(1.0, b"\x01" * 6 + OTHER_MAC + struct.pack(">HH", 0x8100, 2))   # 16 バイト: 内側の EtherType が無い
         assert c.ethertypes == {} and c.too_short == 1
+
+
+def rtp_frame(seq):
+    """最小限の RTP (L24, PT 97) を載せた UDP フレーム。"""
+    rtp = struct.pack(">BBHII", 0x80, 97, seq, seq * 48, 0x11223344) + bytes(6 * 2 * 3)
+    return ipv4_udp_frame(OTHER_MAC, "192.0.2.40", "239.69.0.1", 5004, 5004, payload=rtp)
+
+
+class TestFollowUpFixes:
+    def test_big_endian_pcap_is_read_correctly(self, tmp_path):
+        # 古い形式 pcap のビッグエンディアン版を手で組み立てる（magic は 0xA1B2C3D4 をそのままの順で書く）
+        frames = [arp_frame(OTHER_MAC) for _ in range(3)]
+        path = tmp_path / "be.pcap"
+        data = struct.pack(">IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
+        for n, fr in enumerate(frames):
+            data += struct.pack(">IIII", 1_700_000_000 + n, 250_000, len(fr), len(fr)) + fr
+        path.write_bytes(data)
+        a = PcapAnalyzer(str(path))
+        a.run()
+        inv = build_inventory(a, str(path))
+        assert a.read_error is None
+        assert inv["capture"]["packets"] == 3
+        assert inv["capture"]["start_unix"] == pytest.approx(1_700_000_000.25)
+        assert counts(inv["ethertypes"]) == {"0x0806": 3}
+
+    def test_unknown_magic_is_reported_not_guessed(self, tmp_path):
+        path = tmp_path / "not_a_capture.pcap"
+        path.write_bytes(b"NOT A CAPTURE FILE" * 4)
+        a = PcapAnalyzer(str(path))
+        a.run()
+        assert "unknown magic" in a.read_error
+        assert a.census.packets == 0
+
+    def test_rtp_errors_are_counted_not_swallowed(self, tmp_path, monkeypatch):
+        def boom(*args, **kwargs):
+            raise RuntimeError("synthetic RTP failure")
+        monkeypatch.setattr(PcapAnalyzer, "_analyze_packet_timing", boom)
+        path = str(tmp_path / "rtp.pcap")
+        write_pcap(path, [(T0 + n * 0.001, rtp_frame(n)) for n in range(4)])
+        a = PcapAnalyzer(path)
+        a.run()
+        assert a.packet_errors == {"RTP: RuntimeError: synthetic RTP failure": 4}
+        notes = build_inventory(a, path)["notes"]
+        assert any("4 packet(s) could not be processed" in n for n in notes)

@@ -27,7 +27,7 @@ class AoIPScopeCLI:
             os.system('mode con: cols=140 lines=45')
 
         self.ui = ConsoleManager()
-        self.parser = argparse.ArgumentParser(description="AoIP-Scope: Professional AES67/ST2110 Diagnostic CLI")
+        self.parser = argparse.ArgumentParser(description="AoIP-Scope: Professional AoIP (AES67/Dante/ST2110) and AVB/Milan Diagnostic CLI")
         self.setup_args()
 
     def setup_args(self):

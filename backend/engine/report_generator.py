@@ -45,6 +45,12 @@ class ReportGenerator:
                                     for sid, reason in getattr(analyzer, "avtp_skipped", {}).items()},
                 "decode_errors": dict(getattr(analyzer, "avtp_errors", {})),
             },
+            # AVB 以外のパケット処理で起きた例外（"場所: 型: メッセージ" -> 件数）と、ファイルの読み込みエラー
+            "capture_diagnostics": {
+                "packet_errors": dict(getattr(analyzer, "packet_errors", {})),
+                "read_error": getattr(analyzer, "read_error", None),
+                "analysis_error": getattr(analyzer, "analysis_error", None),
+            },
             "streams": {}
         }
 

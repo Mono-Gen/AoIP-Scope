@@ -105,7 +105,7 @@ class PTPAnalyzer:
 
 
 # ---------------------------------------------------------------------------
-# gPTP (IEEE 802.1AS) — Ethernet 上の PTP（EtherType 0x88F7）。AVB/Milan のクロック
+# gPTP (IEEE 802.1AS) — Ethernet 上の PTP（EtherType 0x88F7）。Milan-AVB のクロック
 # ---------------------------------------------------------------------------
 
 ETHERTYPE_GPTP = 0x88F7

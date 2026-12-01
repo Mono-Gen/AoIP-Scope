@@ -21,7 +21,7 @@ class ConsoleManager:
 
     def print_banner(self, version: str):
         self.console.print(Panel.fit(
-            f"[bold cyan]AoIP-Scope CLI[/bold cyan] v{version}\n[dim]Professional AoIP & AVB/Milan Diagnostic Tool[/dim]", 
+            f"[bold cyan]AoIP-Scope CLI[/bold cyan] v{version}\n[dim]Professional AoIP & Milan-AVB Diagnostic Tool[/dim]", 
             border_style="blue"
         ))
 

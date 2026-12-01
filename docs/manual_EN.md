@@ -64,8 +64,8 @@ Performs in-depth diagnostics on the captured PCAP/PCAPNG file. Offline analysis
 **Key Arguments:**
 - `pcap` : File path to the PCAP/PCAPNG file to be analyzed.
 - `--list` : Lists discovered streams and network devices and exits immediately without detailed packet analysis or decoding.
-- `--ssrc` : The target stream's SSRC in hexadecimal (e.g., `0x12345678`) for audio extraction and payload analysis. For AVB / Milan streams, specify the 64-bit Stream ID shown in the first column (e.g., `0x0211223344550001`).
-- `--ans` : (Optional, AVB / Milan) Path to a Hive `.ans` network-state dump. See "Optional: Hive `.ans` dump" below.
+- `--ssrc` : The target stream's SSRC in hexadecimal (e.g., `0x12345678`) for audio extraction and payload analysis. For Milan-AVB streams, specify the 64-bit Stream ID shown in the first column (e.g., `0x0211223344550001`).
+- `--ans` : (Optional, Milan-AVB) Path to a Hive `.ans` network-state dump. See "Optional: Hive `.ans` dump" below.
 - `--out` : Output WAV filename for the extracted audio.
 - `--mono` : The 1-based channel number to extract as a single mono WAV file from a multi-channel stream.
 - `--ch` : A comma-separated list of channel numbers to extract as a stereo or multi-channel WAV file (e.g., `--ch 3,4` extracts channels 3 and 4 as a stereo WAV).
@@ -110,9 +110,9 @@ Performs in-depth diagnostics on the captured PCAP/PCAPNG file. Offline analysis
 .\aoip_scope.exe analyze ./raw_capture.pcapng --inventory
 .\aoip_scope.exe analyze ./raw_capture.pcapng --inventory ./site_survey.txt
 ```
-*The text is UTF-8 and is meant to be pasted into tickets or reports. Times are shown in the local time zone of the PC with its UTC offset. gPTP (IEEE 802.1AS) is shown on its own lines, separate from PTP over UDP (see AVB / Milan below). With `--ans`, device names from the dump are added to matching streams and marked as reported, not measured. Up to 1,000 source MACs are listed individually; the rest are summarized in one line. For captures that are not Ethernet (e.g. raw IP or Linux "any" interface), only the totals are given. If the file is cut short, the counts cover the packets before that point and this is stated under [Notes]. The inventory is never written over the input capture or `.ans` file.*
+*The text is UTF-8 and is meant to be pasted into tickets or reports. Times are shown in the local time zone of the PC with its UTC offset. gPTP (IEEE 802.1AS) is shown on its own lines, separate from PTP over UDP (see Milan-AVB below). With `--ans`, device names from the dump are added to matching streams and marked as reported, not measured. Up to 1,000 source MACs are listed individually; the rest are summarized in one line. For captures that are not Ethernet (e.g. raw IP or Linux "any" interface), only the totals are given. If the file is cut short, the counts cover the packets before that point and this is stated under [Notes]. The inventory is never written over the input capture or `.ans` file.*
 
-**AVB / Milan (IEEE 1722 AAF) streams:**
+**Milan-AVB (IEEE 1722 AAF) streams:**
 AVB streams run directly on Ethernet (EtherType `0x22F0`), not on IP/UDP/RTP, so they are listed with the protocol `AVB (AAF)`. The format (sample rate, channels, bit depth) is read from the AAF header and is never guessed.
 ```powershell
 .\aoip_scope.exe analyze ./milan_capture.pcapng --ssrc 0x0211223344550001 --out ./aaf.wav
@@ -174,7 +174,7 @@ This tool features intelligent, built-in aids specifically designed for Windows 
    - This keeps the Command Prompt window open so you can carefully review the diagnostic table at your own pace before pressing `Enter` to close it.
    - *Note*: This pause is automatically skipped when called via standard scripts or subcommands, preserving seamless workflow automation.
 
-**Optional: Hive `.ans` dump (AVB / Milan):**
+**Optional: Hive `.ans` dump (Milan-AVB):**
 ```powershell
 .\aoip_scope.exe analyze ./milan_capture.pcapng --ans ./network_dump.ans --report
 ```
@@ -200,7 +200,7 @@ This tool features intelligent, built-in aids specifically designed for Windows 
   - *Solution*: Re-launch your Command Prompt or PowerShell with "Run as Administrator".
 
 ### 4.2 Analysis results show "No active RTP streams found"
-- **Cause 0**: The capture contains only AVB / Milan traffic of an unsupported kind (e.g., CRF clock streams or FLOAT32 audio). Only AAF PCM audio streams are listed.
+- **Cause 0**: The capture contains only Milan-AVB traffic of an unsupported kind (e.g., CRF clock streams or FLOAT32 audio). Only AAF PCM audio streams are listed.
 - **Cause 1**: There is no actual AoIP audio traffic flowing on the captured network interface.
   - *Solution*: Verify that the correct NIC index was specified via `ifaces`. Also, ensure that Port Mirroring (SPAN) is configured correctly on the network switch.
 - **Cause 2**: The network environment requires active multicast stream request.

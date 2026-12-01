@@ -27,7 +27,7 @@ class AoIPScopeCLI:
             os.system('mode con: cols=140 lines=45')
 
         self.ui = ConsoleManager()
-        self.parser = argparse.ArgumentParser(description="AoIP-Scope: Professional AoIP (AES67/Dante/ST2110) and AVB/Milan Diagnostic CLI")
+        self.parser = argparse.ArgumentParser(description="AoIP-Scope: Professional AoIP (AES67/Dante/ST2110) and Milan-AVB Diagnostic CLI")
         self.setup_args()
 
     def setup_args(self):
@@ -45,7 +45,7 @@ class AoIPScopeCLI:
         parser_analyze.add_argument("--inventory", nargs="?", const="", default=None, metavar="TXT",
                                     help="Write a plain-text inventory of the capture (protocols, devices, streams, clock). "
                                          "Default file: <pcap name>_inventory.txt")
-        parser_analyze.add_argument("--ans", help="Optional Hive .ans network-state dump (AVB/Milan). Shown as a device-reported snapshot and cross-checked against the capture")
+        parser_analyze.add_argument("--ans", help="Optional Hive .ans network-state dump (Milan-AVB). Shown as a device-reported snapshot and cross-checked against the capture")
         parser_analyze.add_argument("--manual", action="store_true", help="Override metadata with manual params")
         parser_analyze.add_argument("--rate", type=int, default=48000, help="Manual sample rate (default: 48000)")
         parser_analyze.add_argument("--bits", type=int, choices=[16, 24], default=24, help="Manual bit depth (default: 24)")

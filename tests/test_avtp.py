@@ -1,5 +1,5 @@
 """
-Regression tests for AVB/Milan (IEEE 1722 AAF) support.
+Regression tests for Milan-AVB (IEEE 1722 AAF) support.
 All frames are synthesized in-memory from the IEEE 1722-2016 AAF header layout,
 so no capture file is needed. Expected values come from the spec / the generated
 source samples, never from the decoder's own output.

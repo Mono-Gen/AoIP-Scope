@@ -56,7 +56,7 @@ class PcapAnalyzer:
         self.read_error = None
         # 読み込み後の集計（帯域・ペイロード検査など）で起きたエラー（None = 問題なし）
         self.analysis_error = None
-        # AVB/Milan: per-stream state for unwrapping the 8-bit sequence and the 32-bit ns timestamp
+        # Milan-AVB: per-stream state for unwrapping the 8-bit sequence and the 32-bit ns timestamp
         self._avtp_state: Dict[int, dict] = {}
         # AVTP audio streams that were seen but cannot be decoded: stream_id -> reason
         self.avtp_skipped: Dict[int, str] = {}
@@ -132,7 +132,7 @@ class PcapAnalyzer:
                     meta.qos_compliant = False
                     meta.qos_alerts.append(f"AES67 Audio DSCP ({meta.dscp}) is not EF (46) or AF41 (34)")
             elif is_avb:
-                # AVB/Milan uses 802.1Q PCP, not DSCP: SR class A = 3, SR class B = 2
+                # Milan-AVB uses 802.1Q PCP, not DSCP: SR class A = 3, SR class B = 2
                 if meta.pcp is None:
                     meta.qos_compliant = False
                     meta.qos_alerts.append("AVB stream is not VLAN-tagged (no PCP)")
@@ -218,7 +218,7 @@ class PcapAnalyzer:
             self.census.add(ts, buf)
             if len(buf) < 14: return
 
-            # Layer 2: AVTP (AVB/Milan) is not IP based
+            # Layer 2: AVTP (Milan-AVB) is not IP based
             l2_len = AvtpParser.l2_header_len(buf)
             if l2_len is not None:
                 self._handle_avtp(ts, buf, l2_len, offset)
@@ -434,7 +434,7 @@ class PcapAnalyzer:
             obs["rejected_formats"].append(variant)
 
     def _handle_avtp(self, ts, buf, l2_len, offset):
-        """AVTP Audio Format (AAF) PDU of AVB/Milan. Other AVTP subtypes (CRF, etc.) are ignored."""
+        """AVTP Audio Format (AAF) PDU of Milan-AVB. Other AVTP subtypes (CRF, etc.) are ignored."""
         try:
             aaf = AvtpParser.parse_aaf(buf[l2_len:])
             if aaf is None:

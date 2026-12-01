@@ -178,7 +178,15 @@ class ConsoleManager:
             self.console.print(sap_table)
 
         # PTP Status
-        self.console.print(f"\n[bold]PTP Sync Status:[/bold] GM: [cyan]{ptp_report['current_gm']}[/cyan] | Changes: [yellow]{ptp_report['gm_changes_count']}[/yellow] | Health: {'[green]OK[/green]' if ptp_report['is_healthy'] else '[red]WARNING[/red]'}")
+        # UDP の PTP と gPTP (L2) は別々に表示する。gPTP しか無い AVB キャプチャで "GM: Unknown" を出さないよう、
+        # UDP の行は UDP PTP が実際にあったとき（または gPTP も無いとき）だけ出す
+        gptp = getattr(analyzer, "gptp", None)
+        gptp_report = gptp.get_report() if gptp is not None else None
+        has_gptp = bool(gptp_report and gptp_report["frames"])
+        if ptp_report.get("messages", 0) or not has_gptp:
+            self.console.print(f"\n[bold]PTP Sync Status:[/bold] GM: [cyan]{ptp_report['current_gm']}[/cyan] | Changes: [yellow]{ptp_report['gm_changes_count']}[/yellow] | Health: {'[green]OK[/green]' if ptp_report['is_healthy'] else '[red]WARNING[/red]'}")
+        if has_gptp:
+            self._show_gptp_status(gptp_report)
         
         # IGMP Status
         # キャプチャ全体の最後のパケット時刻で判定する（インベントリと同じ基準。音声ストリームが無くても正しく測れる）
@@ -194,6 +202,29 @@ class ConsoleManager:
                 self.console.print(f"  - {e['src_ip']} sent {e['type']} for {e['group_ip']} (at {e['ts']:.2f}s)")
         else:
             self.console.print(f"Leave Events  : [green]None[/green]")
+
+    def _show_gptp_status(self, r):
+        """gPTP (IEEE 802.1AS) の状態を表示する。"""
+        health = '[green]OK[/green]' if r['is_healthy'] else '[red]WARNING[/red]'
+        self.console.print(f"\n[bold]gPTP (802.1AS) Status:[/bold] GM: [cyan]{r['current_gm']}[/cyan] | "
+                           f"Changes: [yellow]{r['gm_changes_count']}[/yellow] | Health: {health}")
+        if r['gm_priority1'] is not None:
+            self.console.print(f"  GM Quality : priority1 {r['gm_priority1']} / priority2 {r['gm_priority2']}, "
+                               f"class {r['gm_clock_class']}, accuracy {r['gm_clock_accuracy']}, "
+                               f"steps removed {r['steps_removed']}, domain {r['domain']}")
+        for s in r['sync_senders'][:5]:
+            avg = f"{s['avg_sync_interval_ms']:.1f} ms" if s['avg_sync_interval_ms'] is not None else "n/a"
+            nominal = f"{s['nominal_interval_ms']:g} ms" if s['nominal_interval_ms'] is not None else "n/a"
+            fu = f"{s['avg_follow_up_interval_ms']:.1f} ms" if s['avg_follow_up_interval_ms'] is not None else "n/a"
+            self.console.print(f"  Sync       : {s['port']}  avg {avg} (nominal {nominal}), "
+                               f"Follow_Up avg {fu}, {s['sync_count']:,} Sync")
+        if len(r['sync_senders']) > 5:
+            self.console.print(f"  ... and {len(r['sync_senders']) - 5} more Sync sender(s)")
+        if r['non_gptp_frames'] or r['malformed_frames']:
+            self.console.print(f"  Not decoded: {r['non_gptp_frames']:,} non-802.1AS PTP frame(s), "
+                               f"{r['malformed_frames']:,} malformed frame(s)")
+        for issue in r['health_issues']:
+            self.console.print(f"  [yellow]![/yellow] {escape(issue)}")
 
     def _show_avtp_diagnostics(self, analyzer):
         """AVB パケットを解析に使えなかった理由を表示する（ストリームが表に出ない理由を利用者が追えるように）。"""

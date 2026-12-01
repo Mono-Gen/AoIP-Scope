@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Dict
 
 class ReportGenerator:
-    VERSION = "0.12.0"
+    VERSION = "0.12.1"
 
     @staticmethod
     def generate(analyzer, output_dir: str = ".", ans=None) -> str:

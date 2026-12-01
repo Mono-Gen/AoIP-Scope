@@ -6,7 +6,7 @@ import re
 import shutil
 
 # Project configurations
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 ZIP_FILENAME = f"AoIP-Scope_v{VERSION}.zip"
 DIST_DIR = "dist"
 BUILD_DIR = "build"
@@ -98,7 +98,7 @@ def security_scan():
                 print(f"[Warning] Could not scan file {filepath}: {e}")
 
     # Check git index for tracking hidden/local files (git ls-files check)
-    rc, stdout, stderr = run_command(["git", "ls-files", "-i", "--exclude-standard"], shell=True)
+    rc, stdout, stderr = run_command(["git", "ls-files", "-i", "-c", "--exclude-standard"], shell=True)
     if rc == 0 and stdout.strip():
         print_error(f"Security Alert: The following hidden/private files are indexed by Git:\n{stdout}")
         failed = True

@@ -19,7 +19,7 @@ To ensure the correct operation of this tool, the following environment is requi
 
 ## 2. Installation
 
-1. Extract the provided ZIP file (`AoIP-Scope_v0.10.0.zip`) into any desired directory.
+1. Extract the provided ZIP file (`AoIP-Scope_v0.11.0.zip`) into any desired directory.
 2. The executable file `AoIP-Scope.exe` in the extracted folder is the standalone application.
 
 ---
@@ -64,7 +64,8 @@ Performs in-depth diagnostics on the captured PCAP/PCAPNG file. Offline analysis
 **Key Arguments:**
 - `pcap` : File path to the PCAP/PCAPNG file to be analyzed.
 - `--list` : Lists discovered streams and network devices and exits immediately without detailed packet analysis or decoding.
-- `--ssrc` : The target stream's SSRC in hexadecimal (e.g., `0x12345678`) for audio extraction and payload analysis.
+- `--ssrc` : The target stream's SSRC in hexadecimal (e.g., `0x12345678`) for audio extraction and payload analysis. For AVB / Milan streams, specify the 64-bit Stream ID shown in the first column (e.g., `0x0211223344550001`).
+- `--ans` : (Optional, AVB / Milan) Path to a Hive `.ans` network-state dump. See "Optional: Hive `.ans` dump" below.
 - `--out` : Output WAV filename for the extracted audio.
 - `--mono` : The 1-based channel number to extract as a single mono WAV file from a multi-channel stream.
 - `--ch` : A comma-separated list of channel numbers to extract as a stereo or multi-channel WAV file (e.g., `--ch 3,4` extracts channels 3 and 4 as a stereo WAV).
@@ -101,6 +102,15 @@ Performs in-depth diagnostics on the captured PCAP/PCAPNG file. Offline analysis
 .\aoip_scope.exe analyze ./raw_capture.pcapng --report
 ```
 *The diagnostic report will be saved automatically in the current directory as `report_YYYYMMDD_HHMMSS.json`.*
+
+**AVB / Milan (IEEE 1722 AAF) streams:**
+AVB streams run directly on Ethernet (EtherType `0x22F0`), not on IP/UDP/RTP, so they are listed with the protocol `AVB (AAF)`. The format (sample rate, channels, bit depth) is read from the AAF header and is never guessed.
+```powershell
+.\aoip_scope.exe analyze ./milan_capture.pcapng --ssrc 0x0211223344550001 --out ./aaf.wav
+```
+- INT32 streams that carry 24-bit audio left-justified (lower 8 bits all zero) are written as 24-bit WAV without loss. Streams with real 32-bit data are written as 32-bit WAV.
+- The "QoS" column shows the VLAN priority (PCP): 3 (SR class A) or 2 (SR class B) is compliant; untagged frames or other values are flagged.
+- Limitations: only AAF PCM (INT32 / INT24 / INT16) is decoded. CRF (clock) and AVDECC/ACMP control traffic, FLOAT32 / AES3 formats, and gPTP are not analyzed. Because the AVTP sequence number is only 8 bits, a burst loss of 127 packets or more (about 16 ms at 8000 packets/s) first looks like reordering. After 16 consecutive such packets the tool re-synchronizes and decodes the held-back packets, so the loss is counted correctly up to 239 packets; a burst loss of 240 packets or more (about 30 ms) wraps the sequence number within that window: it is under-counted and may even be reported as no loss at all, with the packets right after the gap dropped. Packets cut short by the capture length (snaplen) and packets that could not be decoded are listed under "AVB/AVTP Decode Notes" and in `avtp_diagnostics` of the report. Packets that arrive late (out of order) are dropped, since the WAV is rebuilt in sequence order; they appear as `OOO` entries in the report. Lost packets are filled with silence using the first packet's size, so streams with varying packet sizes (e.g. 44.1 kHz) can drift by up to one sample per lost packet. Capture timestamps taken by a host (not hardware) are not suitable for jitter judgement.
 
 ---
 
@@ -154,6 +164,21 @@ This tool features intelligent, built-in aids specifically designed for Windows 
    - This keeps the Command Prompt window open so you can carefully review the diagnostic table at your own pace before pressing `Enter` to close it.
    - *Note*: This pause is automatically skipped when called via standard scripts or subcommands, preserving seamless workflow automation.
 
+**Optional: Hive `.ans` dump (AVB / Milan):**
+```powershell
+.\aoip_scope.exe analyze ./milan_capture.pcapng --ans ./network_dump.ans --report
+```
+> **Important:** the `.ans` file is only *decoded* by this tool. Its contents are a device-reported snapshot taken at an unknown time, **not a measurement of the capture**. They are shown in a separate section and are never used to change measured values or to decode audio (the AAF header already carries everything needed).
+
+- Shown: device names, which stream is connected to which device, and the stream format each device declares.
+- Cross-check: destination MAC, VLAN, sample rate, encoding, bit depth, channel count and samples per packet are compared **per field** (`MATCH` / `MISMATCH` / `NOT_COMPARABLE`). Every value seen in the capture is compared, not just the first packet. `MATCH` only means that field agrees; it is not a statement about stream health.
+- If the same Stream ID carries packets with a different format or malformed headers, those packets are not decoded into the WAV, they are counted in the report (`format.observed.rejected_packets`), and the five format fields become `NOT_COMPARABLE` instead of matching on the first packets only.
+- A stream that only one side knows about is **never** a `MISMATCH`: other links, the second network of a redundant pair, a stream that was not running, or non-audio streams such as CRF are listed as "reported but not analyzed here".
+- Device counters (e.g. sequence mismatches, late timestamps) are listed only when non-zero, as cumulative values up to the time of the dump; when they occurred and whether they relate to this capture is unknown.
+- Dumps whose version is not supported are shown without any comparison. An unreadable file does not stop the analysis; the failure is recorded in the report (`device_reported_snapshot.error`).
+- The JSON report gains two sections only when `--ans` is given: `device_reported_snapshot` and `cross_check`. Serial numbers are not copied into the report. The file may contain device identifiers: do not publish it.
+- Not supported: channel names (they need the dump's localized strings), and dumps from tools other than Hive.
+
 ---
 
 ## 4. Troubleshooting
@@ -165,6 +190,7 @@ This tool features intelligent, built-in aids specifically designed for Windows 
   - *Solution*: Re-launch your Command Prompt or PowerShell with "Run as Administrator".
 
 ### 4.2 Analysis results show "No active RTP streams found"
+- **Cause 0**: The capture contains only AVB / Milan traffic of an unsupported kind (e.g., CRF clock streams or FLOAT32 audio). Only AAF PCM audio streams are listed.
 - **Cause 1**: There is no actual AoIP audio traffic flowing on the captured network interface.
   - *Solution*: Verify that the correct NIC index was specified via `ifaces`. Also, ensure that Port Mirroring (SPAN) is configured correctly on the network switch.
 - **Cause 2**: The network environment requires active multicast stream request.

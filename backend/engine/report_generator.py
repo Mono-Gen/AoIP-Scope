@@ -4,10 +4,10 @@ from datetime import datetime
 from typing import Dict
 
 class ReportGenerator:
-    VERSION = "0.10.0"
+    VERSION = "0.11.0"
 
     @staticmethod
-    def generate(analyzer, output_dir: str = ".") -> str:
+    def generate(analyzer, output_dir: str = ".", ans=None) -> str:
         # Use filename only (avoiding absolute paths)
         pcap_filename = os.path.basename(analyzer.pcap_path)
         report_name = f"report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
@@ -37,6 +37,12 @@ class ReportGenerator:
             "ptp_analysis": analyzer.ptp.get_report(),
             "igmp_analysis": analyzer.igmp.get_report(current_ts),
             "mdns_devices": analyzer.mdns.dante_devices,
+            # AVB パケットを使えなかった理由（ストリーム単位の内訳は各ストリームの format.observed）
+            "avtp_diagnostics": {
+                "skipped_streams": {f"0x{sid:016X}": reason
+                                    for sid, reason in getattr(analyzer, "avtp_skipped", {}).items()},
+                "decode_errors": dict(getattr(analyzer, "avtp_errors", {})),
+            },
             "streams": {}
         }
 
@@ -68,8 +74,9 @@ class ReportGenerator:
                     "dst_port": m.dst_port,
                     "vlan_id": m.vlan_id,
                     "dscp":    m.dscp,
-                    "min_ttl": stream.stats["min_ttl"],
-                    "max_ttl": stream.stats["max_ttl"],
+                    **({"pcp": m.pcp} if m.protocol.startswith("AVB") else {}),
+                    "min_ttl": stream.stats["min_ttl"] if stream.stats["max_ttl"] else None,  # L2 (AVB) has no TTL
+                    "max_ttl": stream.stats["max_ttl"] if stream.stats["max_ttl"] else None,
                     "qos_compliant": m.qos_compliant,
                     "qos_alerts": m.qos_alerts
                 },
@@ -78,7 +85,10 @@ class ReportGenerator:
                     "sample_rate":  m.sample_rate,
                     "channels":     m.channels,
                     "ptime_ms":     m.ptime,
-                    "payload_type": m.payload_type
+                    "payload_type": m.payload_type,
+                    **({"bit_depth": m.bit_depth,
+                        "samples_per_frame": m.samples_per_frame,
+                        "observed": stream.stats.get("avb_observed")} if m.protocol.startswith("AVB") else {})
                 },
                 "timing_sdp": {
                     "clock_domain": m.clock_domain,
@@ -103,6 +113,14 @@ class ReportGenerator:
                 }),
                 "errors": stream.error_log
             }
+
+        if ans is not None:
+            # Device-reported data lives in its own sections and never alters the measured values above
+            try:
+                from backend.engine.ans_crosscheck import report_sections
+            except ImportError:
+                from engine.ans_crosscheck import report_sections
+            data.update(report_sections(ans))
 
         target_path = os.path.join(output_dir, report_name)
         with open(target_path, "w", encoding="utf-8") as f:

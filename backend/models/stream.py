@@ -17,6 +17,9 @@ class StreamMetadata:
     ptime: float = 1.0
     payload_type: int = 96
     vlan_id: Optional[int] = None
+    pcp: Optional[int] = None         # 802.1Q priority (AVB/Milan streams)
+    bit_depth: Optional[int] = None   # AAF bit_depth field (AVB/Milan streams)
+    samples_per_frame: Optional[int] = None  # AAF samples per packet, from stream_data_length (AVB/Milan streams)
     dscp: int = 0
     ttl: int = 0
     clock_domain: Optional[int] = None

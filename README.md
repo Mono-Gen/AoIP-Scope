@@ -1,6 +1,6 @@
 # AoIP-Scope: Professional Audio over IP Network Analyzer
 
-A high-precision command-line analysis and live capture tool for AoIP (AES67, Dante, ST 2110-30/31) network audio streams.
+A high-precision command-line analysis and live capture tool for AoIP (AES67, Dante, ST 2110-30/31) and AVB / Milan (IEEE 1722 AAF) network audio streams.
 
 ![AoIP-Scope Interactive CLI Demo](./assets/aoip_scope.gif)
 
@@ -9,6 +9,8 @@ A high-precision command-line analysis and live capture tool for AoIP (AES67, Da
 ## Features
 - **Deep Packet Analysis**: Offline analysis of PCAP/PCAPNG capture files, checking PTP Grandmaster stability, packet loss, duplicate packets, network QoS (DSCP) compliance, and packet rate / bandwidth usage (pps / Mbps).
 - **High-Fidelity Audio Decoding**: Decodes 24-bit (L24) and 16-bit (L16) raw PCM streams, removes RTP padding bytes, performs automated micro-anomaly scans (clipping, silence drop), and exports bit-perfect single or multi-channel audio (mono, stereo, etc.) as WAV files.
+- **AVB / Milan Support**: Detects Layer-2 AVTP Audio Format (AAF) streams in PCAP/PCAPNG files (INT32 / INT24 / INT16 PCM), reports packet loss using the 8-bit AVTP sequence number, checks the VLAN priority (PCP), and exports them to WAV the same way as Dante / AES67 streams. Select a stream with its 64-bit Stream ID (e.g. `--ssrc 0x0211223344550001`).
+- **Optional Hive `.ans` Cross-Check**: For AVB / Milan captures, `--ans <file>` reads a Hive (AVDECC controller) network-state dump and shows it next to the measurements as a *device-reported snapshot* (device names, connections, declared stream format). Each field is cross-checked against the capture; the dump is never used to change what was measured.
 - **Live Packet Capture**: Memory-safe streaming capture supporting both passive monitoring (Mirror mode) and active multicast subscription (IGMPv2 Join/Leave).
 - **Diagnostics Reporting**: Automatic discovery of Dante & network devices via mDNS, SAP/SDP stream discovery, and customizable JSON report export.
 - **Sleek CLI Interface**: Beautiful console formatting, table views, and real-time progress indicators powered by `rich`.

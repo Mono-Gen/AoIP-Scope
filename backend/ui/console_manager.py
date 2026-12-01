@@ -3,6 +3,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn, TimeRemainingColumn
 from rich.panel import Panel
+from rich.markup import escape
 
 class ConsoleManager:
     def __init__(self):
@@ -43,8 +44,9 @@ class ConsoleManager:
             console=self.console
         )
 
-    def show_stream_table(self, analyzer):
+    def show_stream_table(self, analyzer, ans=None):
         streams = analyzer.streams
+        # Nothing from the .ans dump is shown in this (measured) table; see show_ans_summary
         ptp_report = analyzer.ptp.get_report()
         
         # 1. Active RTP Streams Table (if any)
@@ -63,21 +65,31 @@ class ConsoleManager:
 
             for ssrc, stream in streams.items():
                 meta = stream.metadata
+                is_avb = meta.protocol.startswith("AVB")
                 vlan_str = f"\n[dim]VLAN: {meta.vlan_id}[/dim]" if meta.vlan_id else ""
+                if is_avb and meta.pcp is not None:
+                    vlan_str += f"\n[dim]PCP: {meta.pcp}[/dim]"
                 
                 fmt_str = "[dim]Unknown[/dim]"
                 if meta.encoding:
                     sr_str = f"{meta.sample_rate}"
                     if getattr(meta, 'is_heuristic', False):
                         sr_str += "* (Inferred)"
-                    fmt_str = f"{meta.encoding}/{sr_str}/{meta.channels}\n({meta.ptime:.1f}ms, PT:{meta.payload_type})"
+                    if is_avb:
+                        fmt_str = f"{meta.encoding}/{sr_str}/{meta.channels}\n({meta.ptime:.3f}ms, {meta.bit_depth}bit)"
+                    else:
+                        fmt_str = f"{meta.encoding}/{sr_str}/{meta.channels}\n({meta.ptime:.1f}ms, PT:{meta.payload_type})"
                 
                 dscp_label = str(meta.dscp)
-                if meta.dscp == 46: dscp_label = "[bold red]46 (EF)[/bold red]"
+                if is_avb:
+                    dscp_label = f"PCP {meta.pcp}" if meta.pcp is not None else "[dim]untagged[/dim]"
+                    if not meta.qos_compliant:
+                        dscp_label = f"[bold red]{self.safe_warn_icon} {dscp_label}[/bold red]\n[dim red]Non-std[/dim red]"
+                elif meta.dscp == 46: dscp_label = "[bold red]46 (EF)[/bold red]"
                 elif meta.dscp == 34: dscp_label = "[bold yellow]34 (AF41)[/bold yellow]"
                 elif meta.dscp == 56: dscp_label = "[bold magenta]56 (CS7)[/bold magenta]"
                 
-                if not meta.qos_compliant:
+                if not meta.qos_compliant and not is_avb:
                     dscp_label = f"[bold red]{self.safe_warn_icon} {meta.dscp}[/bold red]\n[dim red]Non-std[/dim red]"
 
                 max_jitter_ms = stream.stats['max_jitter'] * 1000
@@ -103,7 +115,7 @@ class ConsoleManager:
                 table.add_row(
                     f"0x{ssrc:08X}\n[dim]{meta.protocol}[/dim]{vlan_str}",
                     src_info,
-                    f"{meta.dst_ip}:{meta.dst_port}",
+                    meta.dst_ip if is_avb else f"{meta.dst_ip}:{meta.dst_port}",
                     fmt_str,
                     dscp_label,
                     f"[{jitter_style}]{max_jitter_ms:.2f}[/]",
@@ -130,6 +142,8 @@ class ConsoleManager:
                 "[dim]Audio traffic is restricted. Listing control plane discovery below.[/dim]",
                 title="Active RTP Stream Inventory", border_style="yellow"
             ))
+
+        self._show_avtp_diagnostics(analyzer)
 
         # 2. mDNS / Dante Device Discovery Table
         dante_devices = analyzer.mdns.dante_devices
@@ -177,6 +191,75 @@ class ConsoleManager:
                 self.console.print(f"  - {e['src_ip']} sent {e['type']} for {e['group_ip']} (at {e['ts']:.2f}s)")
         else:
             self.console.print(f"Leave Events  : [green]None[/green]")
+
+    def _show_avtp_diagnostics(self, analyzer):
+        """AVB パケットを解析に使えなかった理由を表示する（ストリームが表に出ない理由を利用者が追えるように）。"""
+        lines = []
+        for sid, reason in getattr(analyzer, "avtp_skipped", {}).items():
+            lines.append(f"Stream 0x{sid:016X} not analyzed: {escape(reason)}")
+        for sid, stream in analyzer.streams.items():
+            obs = stream.stats.get("avb_observed") or {}
+            if obs.get("snaplen_truncated_packets"):
+                lines.append(f"Stream 0x{sid:016X}: {obs['snaplen_truncated_packets']} packet(s) truncated by the capture "
+                             "(snaplen too small); counted as loss")
+            if obs.get("rejected_packets"):
+                lines.append(f"Stream 0x{sid:016X}: {obs['rejected_packets']} packet(s) with a different or "
+                             "malformed format were not decoded")
+        for msg, count in getattr(analyzer, "avtp_errors", {}).items():
+            lines.append(f"Internal error while decoding AVTP ({count} packet(s)): {escape(msg)}")
+        if lines:
+            self.console.print(f"\n[bold yellow]{self.safe_warn_icon} AVB/AVTP Decode Notes:[/bold yellow]")
+            for line in lines:
+                self.console.print(f"  [yellow]- {line}[/yellow]")
+
+    def show_ans_summary(self, ans):
+        """Device-reported (.ans) section. Always carries the caveat; never mixed into the measured tables."""
+        try:
+            from backend.engine.ans_crosscheck import CAVEAT
+        except ImportError:
+            from engine.ans_crosscheck import CAVEAT
+        self.console.print(Panel(CAVEAT, title=f"Device-reported snapshot: {escape(ans.file)}",
+                                 border_style="yellow", title_align="left"))
+        if not ans.parsed:
+            self.console.print(f"[red]Could not use the .ans file: {escape(str(ans.error))}[/red]")
+            return
+        cc = ans.cross_check
+        if cc["status"] != "compared":
+            self.console.print(f"[yellow]{escape(str(cc['reason']))}[/yellow]")
+            return
+
+        if cc["streams"]:
+            table = Table(title="Cross-check (measured in pcap vs reported in dump)", border_style="dim",
+                          title_style="bold underline", show_lines=True)
+            table.add_column("Stream ID", style="cyan", no_wrap=True)
+            table.add_column("Reported by", style="magenta")
+            table.add_column("MATCH", justify="right", style="green")
+            table.add_column("MISMATCH", justify="right", style="red")
+            table.add_column("N/C", justify="right", style="dim")
+            table.add_column("Details")
+            for e in cc["streams"]:
+                rb = e["reported_by"]
+                who = f"{escape(str(rb['entity_name']))}\nout#{rb['stream_index']}" if rb else "[dim]-[/dim]"
+                details = [f"{f['field']}: measured {escape(str(f['measured']))} / reported {escape(str(f['reported']))}"
+                           for f in e["fields"] if f["status"] == "MISMATCH"]
+                if e["reason"]:
+                    details.append(escape(e["reason"]))
+                s = e["summary"]
+                table.add_row(e["stream_id"], who, str(s["MATCH"]), str(s["MISMATCH"]), str(s["NOT_COMPARABLE"]),
+                              "\n".join(details) if details else "[dim]-[/dim]")
+            self.console.print(table)
+
+        if cc["unpaired_reported"] or cc["outputs_without_identity"]:
+            self.console.print(f"[dim]Reported but not analyzed here: {len(cc['unpaired_reported'])} stream(s) with an id, "
+                               f"{cc['outputs_without_identity']} output(s) without a stream id. Not a mismatch "
+                               f"(other link/network, not streaming, or non-audio such as CRF).[/dim]")
+        for ent in cc["unsupported_entities"]:
+            self.console.print(f"[yellow]Skipped device {escape(str(ent['name']))}: {escape(str(ent['reason']))}[/yellow]")
+        if cc["device_reported_nonzero_counters"]:
+            self.console.print("[bold yellow]Device-reported counters that are non-zero (cumulative, time of dump):[/bold yellow]")
+            for c in cc["device_reported_nonzero_counters"]:
+                self.console.print(f"  - {escape(str(c['entity_name']))} input#{c['stream_index']}: {c['counter']} = {c['value']}")
+            self.console.print("[dim]  Occurrence time, link and relation to this capture are unknown.[/dim]")
 
     def show_interface_list(self, interfaces):
         table = Table(title="Available Network Interfaces", border_style="dim", title_style="bold underline")

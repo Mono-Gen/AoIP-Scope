@@ -15,7 +15,7 @@ class PayloadAnalyzer:
         Processes in chunk units using a generator to save memory.
         """
         meta = stream.metadata
-        if meta.encoding not in ("L24", "L16"):
+        if meta.encoding not in ("L24", "L16", "INT32", "INT24", "INT16"):
             stream.stats["payload_health"] = {"status": "SKIP", "msg": "Not a raw PCM stream"}
             return
 
@@ -26,8 +26,10 @@ class PayloadAnalyzer:
         silence_threshold_samples = int(sr * 0.01) * ch 
         
         # Clipping threshold
-        max_val = 8388607 if meta.encoding == "L24" else 32767
-        min_val = -8388608 if meta.encoding == "L24" else -32768
+        # INT32 (AAF) is judged in the 24-bit domain so that 24-bit left-justified audio (low 8 bits zero) is also detected
+        is_16bit = meta.encoding in ("L16", "INT16")
+        max_val = 32767 if is_16bit else 8388607
+        min_val = -32768 if is_16bit else -8388608
 
         clip_events = []
         silence_events = []
@@ -45,6 +47,8 @@ class PayloadAnalyzer:
                 continue
                 
             # Flatten array for faster contiguous scanning
+            if meta.encoding == "INT32":
+                samples = samples >> 8
             flat_samples = samples.flatten()
             chunk_size = len(flat_samples)
             

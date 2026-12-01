@@ -13,9 +13,10 @@ from backend.engine.audio_engine import AudioEngine
 from backend.ui.console_manager import ConsoleManager
 from backend.engine.report_generator import ReportGenerator
 from backend.engine.live_capture import LiveCapture
+from backend.engine.ans_crosscheck import build_ans_context
 
 class AoIPScopeCLI:
-    VERSION = "0.10.0"
+    VERSION = "0.11.0"
 
     def __init__(self):
         # Auto-widening terminal on Windows to prevent Rich table truncation
@@ -40,6 +41,7 @@ class AoIPScopeCLI:
         parser_analyze.add_argument("--mono", type=int, help="Extract a single channel as mono")
         parser_analyze.add_argument("--out", help="Output WAV filename")
         parser_analyze.add_argument("--report", action="store_true", help="Generate detailed JSON/Text report")
+        parser_analyze.add_argument("--ans", help="Optional Hive .ans network-state dump (AVB/Milan). Shown as a device-reported snapshot and cross-checked against the capture")
         parser_analyze.add_argument("--manual", action="store_true", help="Override metadata with manual params")
         parser_analyze.add_argument("--rate", type=int, default=48000, help="Manual sample rate (default: 48000)")
         parser_analyze.add_argument("--bits", type=int, choices=[16, 24], default=24, help="Manual bit depth (default: 24)")
@@ -224,11 +226,19 @@ class AoIPScopeCLI:
             analyzer = PcapAnalyzer(args.pcap, progress_cb=progress_cb)
             analyzer.run()
 
+        # Optional device-reported snapshot (.ans). A failure is reported and the analysis continues without it.
+        ans_ctx = build_ans_context(args.ans, analyzer.streams) if args.ans else None
+
         # Display stream list (including PTP, IGMP, and payload reports)
-        self.ui.show_stream_table(analyzer)
+        self.ui.show_stream_table(analyzer, ans_ctx)
+        if ans_ctx is not None:
+            self.ui.show_ans_summary(ans_ctx)
 
         if not analyzer.streams:
             self.ui.print_warning("\nNo active RTP streams found. Control plane discovery finished.")
+            if args.report and ans_ctx is not None:
+                report_file = ReportGenerator.generate(analyzer, ans=ans_ctx)
+                self.ui.console.print(f"[bold cyan]Diagnostic report generated:[/bold cyan] [underline]{report_file}[/underline]")
             return
 
         if args.list:
@@ -239,7 +249,7 @@ class AoIPScopeCLI:
 
         # Report generation
         if args.report:
-            report_file = ReportGenerator.generate(analyzer)
+            report_file = ReportGenerator.generate(analyzer, ans=ans_ctx)
             self.ui.console.print(f"[bold cyan]Diagnostic report generated:[/bold cyan] [underline]{report_file}[/underline]")
 
         # Audio extraction
@@ -267,7 +277,12 @@ class AoIPScopeCLI:
 
         stream = analyzer.streams[ssrc]
         meta = stream.metadata
-        
+        if args.manual and meta.protocol.startswith("AVB"):
+            # --manual は L24/L16 の RTP 前提。AAF（INT32/INT24/INT16）に当てると雑音の WAV になるので拒否する
+            self.ui.print_error("--manual is for RTP streams only. AVB (AAF) streams carry their own format; "
+                                "run again without --manual.")
+            return
+
         encoding = "L24" if args.bits == 24 else "L16"
         sample_rate = args.rate
         channels = meta.channels if meta.channels else 2

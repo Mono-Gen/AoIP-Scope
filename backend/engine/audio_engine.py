@@ -11,7 +11,20 @@ class AudioEngine:
         """
         if not payload:
             return np.zeros((num_channels, 0), dtype=np.int32)
-            
+
+        # AVTP AAF (IEEE 1722) uses the same big-endian packing as RTP L24/L16
+        if encoding == "INT24":
+            encoding = "L24"
+        elif encoding == "INT16":
+            encoding = "L16"
+
+        if encoding == "INT32":
+            # 32-bit Big-Endian -> int32 (24-bit audio is left-justified, kept as-is here)
+            usable = (len(payload) // 4) * 4
+            samples_int32 = np.frombuffer(payload[:usable], dtype='>i4').astype(np.int32)
+            n_frames = len(samples_int32) // num_channels
+            return samples_int32[:n_frames * num_channels].reshape(n_frames, num_channels).T
+
         if encoding == "L24":
             raw = np.frombuffer(payload, dtype=np.uint8)
             valid_len = (len(raw) // 3) * 3
@@ -52,7 +65,7 @@ class AudioEngine:
         # NOTE: packet_data should already be in chronological order from PcapAnalyzer.
         # DO NOT sort by seq alone as it wraps around every 65536 packets.
         
-        expected_samples_per_packet = int(sample_rate * (ptime / 1000.0))
+        expected_samples_per_packet = round(sample_rate * (ptime / 1000.0))
         all_samples = []
         last_seq = packet_data[0][0] - 1
 
@@ -86,26 +99,35 @@ class AudioEngine:
             out_channels = num_channels
 
         # Maintain output bit depth
-        sampwidth = 3 if encoding == "L24" else 2
-        
+        if encoding == "INT32":
+            # AAF INT32 often carries 24-bit audio left-justified (low 8 bits zero): store it losslessly as 24-bit.
+            if not np.any(full_pcm & 0xFF):
+                full_pcm = full_pcm >> 8
+                sampwidth = 3
+            else:
+                sampwidth = 4
+        elif encoding in ("L24", "INT24"):
+            sampwidth = 3
+        else:
+            sampwidth = 2
+
         with io.BytesIO() as wav_io:
             with wave.open(wav_io, 'wb') as ww:
                 ww.setnchannels(out_channels)
                 ww.setsampwidth(sampwidth)
                 ww.setframerate(sample_rate)
-                
-                if encoding == "L24":
-                    clipped = np.clip(full_pcm, -8388608, 8388607).astype(np.int32)
-                    packed_bytes = clipped.T.flatten().tobytes()
-                    res_bytes = bytearray()
-                    for i in range(0, len(packed_bytes), 4):
-                        res_bytes += packed_bytes[i:i+3]
-                    ww.writeframes(bytes(res_bytes))
+
+                if sampwidth == 3:
+                    clipped = np.clip(full_pcm, -8388608, 8388607).astype('<i4')
+                    # Little-endian int32 -> keep the low 3 bytes of each sample (two's complement)
+                    packed = clipped.T.reshape(-1).view(np.uint8).reshape(-1, 4)[:, :3]
+                    ww.writeframes(packed.tobytes())
+                elif sampwidth == 4:
+                    ww.writeframes(full_pcm.astype('<i4').T.flatten().tobytes())
                 else:
-                    # L16
-                    clipped = np.clip(full_pcm, -32768, 32767).astype(np.int16)
+                    clipped = np.clip(full_pcm, -32768, 32767).astype('<i2')
                     ww.writeframes(clipped.T.flatten().tobytes())
-                    
+
             return wav_io.getvalue()
 
     @staticmethod
@@ -126,6 +148,9 @@ class AudioEngine:
                     padded[:, 0:3] = np.frombuffer(raw_bytes, dtype=np.uint8).reshape(-1, 3)
                     pcm_data = padded.view(np.dtype('<i4')).reshape(n_frames, wr.getnchannels()).T
                     max_val = 8388608.0
+                elif sampwidth == 4:
+                    pcm_data = np.frombuffer(raw_bytes, dtype='<i4').reshape(n_frames, wr.getnchannels()).T
+                    max_val = 2147483648.0
                 else:
                     pcm_data = np.frombuffer(raw_bytes, dtype=np.int16).reshape(n_frames, wr.getnchannels()).T
                     max_val = 32768.0

@@ -12,6 +12,7 @@ try:
     from .heuristic_analyzer import HeuristicAnalyzer
     from .igmp_analyzer import IGMPAnalyzer
     from .payload_analyzer import PayloadAnalyzer
+    from .avtp_parser import AvtpParser, AAF_NSR_HZ, AAF_FORMAT_ENCODING
 except ImportError:
     from models.stream import AudioStream, StreamMetadata, PacketInfo
     from engine.sdp_parser import SdpParser
@@ -20,6 +21,19 @@ except ImportError:
     from engine.heuristic_analyzer import HeuristicAnalyzer
     from engine.igmp_analyzer import IGMPAnalyzer
     from engine.payload_analyzer import PayloadAnalyzer
+    from engine.avtp_parser import AvtpParser, AAF_NSR_HZ, AAF_FORMAT_ENCODING
+
+class _AvtpPdu:
+    """RTP-compatible view of an AVTP PDU so that _analyze_packet_timing can be shared."""
+    HEADER_LEN = 24
+
+    def __init__(self, seq, ts, data):
+        self.seq = seq
+        self.ts = ts
+        self.data = data
+
+    def __len__(self):
+        return len(self.data) + self.HEADER_LEN
 
 class PcapAnalyzer:
     def __init__(self, pcap_path: str, progress_cb=None):
@@ -30,6 +44,12 @@ class PcapAnalyzer:
         self.ptp = PTPAnalyzer()
         self.mdns = MDNSParser()
         self.igmp = IGMPAnalyzer()
+        # AVB/Milan: per-stream state for unwrapping the 8-bit sequence and the 32-bit ns timestamp
+        self._avtp_state: Dict[int, dict] = {}
+        # AVTP audio streams that were seen but cannot be decoded: stream_id -> reason
+        self.avtp_skipped: Dict[int, str] = {}
+        # AVTP 処理中に起きた想定外の例外: "型: メッセージ" -> 件数
+        self.avtp_errors: Dict[str, int] = {}
         self.total_size = os.path.getsize(pcap_path) if os.path.exists(pcap_path) else 0
 
     def run(self):
@@ -62,8 +82,12 @@ class PcapAnalyzer:
                 if not meta.session_name:
                     meta.session_name = self.mdns.dante_devices[meta.src_ip]["name"]
             
+            is_avb = meta.protocol.startswith("AVB")
+
             # If detailed format info via SDP is available in SAP (even if it arrived later)
-            if meta.dst_ip in self.sap_configs:
+            if is_avb:
+                pass  # Format comes from the AAF header; never infer it heuristically
+            elif meta.dst_ip in self.sap_configs:
                 s = self.sap_configs[meta.dst_ip]
                 meta.session_name, meta.channels, meta.sample_rate = s.session_name, s.channels, s.sample_rate
                 meta.encoding, meta.ptime, meta.payload_type = s.encoding, s.ptime, s.payload_type
@@ -89,6 +113,14 @@ class PcapAnalyzer:
                 if meta.dscp not in (DSCP_EF, DSCP_AF41):
                     meta.qos_compliant = False
                     meta.qos_alerts.append(f"AES67 Audio DSCP ({meta.dscp}) is not EF (46) or AF41 (34)")
+            elif is_avb:
+                # AVB/Milan uses 802.1Q PCP, not DSCP: SR class A = 3, SR class B = 2
+                if meta.pcp is None:
+                    meta.qos_compliant = False
+                    meta.qos_alerts.append("AVB stream is not VLAN-tagged (no PCP)")
+                elif meta.pcp not in (2, 3):
+                    meta.qos_compliant = False
+                    meta.qos_alerts.append(f"AVB Audio PCP ({meta.pcp}) is not 3 (class A) or 2 (class B)")
 
             # 2. Bandwidth (Mbps) and packet rate (pps) calculation
             avg_bandwidth_mbps = 0.0
@@ -97,8 +129,10 @@ class PcapAnalyzer:
             if len(stream.packets) >= 2:
                 duration = stream.packets[-1].pcap_ts - stream.packets[0].pcap_ts
                 if duration > 0:
-                    # Sum packet sizes: L3 overhead (IP + UDP + RTP = 40 bytes) + payload length
-                    total_bytes = sum(p.payload_len + 40 for p in stream.packets)
+                    # Sum packet sizes: header overhead + payload length
+                    # IP/UDP/RTP = 40 bytes (L3 and up); AVB = AVTP header 24 bytes + Ethernet(+VLAN tag) 14/18 bytes
+                    overhead = 24 + (18 if meta.vlan_id is not None else 14) if is_avb else 40
+                    total_bytes = sum(p.payload_len + overhead for p in stream.packets)
                     avg_bandwidth_mbps = (total_bytes * 8) / (duration * 1_000_000)
                     avg_packet_rate_pps = len(stream.packets) / duration
             
@@ -137,6 +171,13 @@ class PcapAnalyzer:
     def _process_packet(self, ts: float, buf: bytes, offset: int):
         try:
             if len(buf) < 14: return
+
+            # Layer 2: AVTP (AVB/Milan) is not IP based
+            l2_len = AvtpParser.l2_header_len(buf)
+            if l2_len is not None:
+                self._handle_avtp(ts, buf, l2_len, offset)
+                return
+
             eth = dpkt.ethernet.Ethernet(buf)
             
             vlan_id = None
@@ -299,6 +340,183 @@ class PcapAnalyzer:
         except Exception:
             pass
 
+    # AVTP: consecutive packets behind the sequence high-water mark before we treat it as a forward jump
+    # (a burst loss of 128+ packets looks "behind" in 8-bit modular arithmetic)
+    AVTP_RESYNC_RUN = 16
+    AVTP_OOO_LOG_LIMIT = 10000
+    AVTP_ERROR_KINDS_LIMIT = 20  # 記録する例外の種類の上限（メモリを際限なく使わないため）
+    AAF_BYTES_PER_SAMPLE = {"INT32": 4, "INT24": 3, "INT16": 2}
+
+    AVB_OBS_LIMIT = 16  # distinct observed values kept per field (more than one distinct value already decides a comparison)
+
+    def _observe(self, obs, key, value):
+        values = obs[key]
+        if value in values: return
+        if len(values) < self.AVB_OBS_LIMIT:
+            values.append(value)
+        else:
+            obs["truncated"] = True
+
+    def _reject_avtp(self, sid, aaf):
+        """Count an AAF packet of a known stream that cannot be decoded into it (format change, malformed)."""
+        stream = self.streams.get(sid)
+        if stream is None: return
+        obs = stream.stats["avb_observed"]
+        obs["rejected_packets"] += 1
+        variant = {"format": aaf.format, "nsr": aaf.nsr, "channels": aaf.channels,
+                   "bit_depth": aaf.bit_depth, "stream_data_length": aaf.data_len}
+        if variant not in obs["rejected_formats"] and len(obs["rejected_formats"]) < 8:
+            obs["rejected_formats"].append(variant)
+
+    def _handle_avtp(self, ts, buf, l2_len, offset):
+        """AVTP Audio Format (AAF) PDU of AVB/Milan. Other AVTP subtypes (CRF, etc.) are ignored."""
+        try:
+            aaf = AvtpParser.parse_aaf(buf[l2_len:])
+            if aaf is None:
+                # snaplen で切れた AAF は黙って捨てず、理由をストリーム単位で残す
+                tsid = AvtpParser.truncated_aaf_stream_id(buf[l2_len:])
+                if tsid is not None:
+                    known = self.streams.get(tsid)
+                    if known is not None:
+                        known.stats["avb_observed"]["snaplen_truncated_packets"] += 1
+                    else:
+                        self.avtp_skipped[tsid] = "payload truncated by the capture (snaplen too small)"
+                return
+
+            sid = aaf.stream_id
+            known = self.streams.get(sid)
+            if known is not None:
+                # L2 destination and VLAN are observable even if the payload cannot be decoded
+                self._observe(known.stats["avb_observed"], "dst_macs", buf[0:6].hex(':'))
+                self._observe(known.stats["avb_observed"], "vlan_ids", AvtpParser.vlan_info(buf)[0])
+
+            encoding = AAF_FORMAT_ENCODING.get(aaf.format)
+            sample_rate = AAF_NSR_HZ.get(aaf.nsr)
+            if encoding is None or sample_rate is None or aaf.channels == 0:
+                if known is None:
+                    # Remembered for reporting only: a later valid packet may still start the stream
+                    self.avtp_skipped[sid] = f"unsupported AAF format={aaf.format} nsr={aaf.nsr} ch={aaf.channels}"
+                else:
+                    self._reject_avtp(sid, aaf)
+                return
+
+            # Structural validation: whole sample frames only, and a bit depth that fits the container
+            bytes_per_sample = self.AAF_BYTES_PER_SAMPLE[encoding]
+            frame_bytes = bytes_per_sample * aaf.channels
+            if (aaf.data_len == 0 or aaf.data_len % frame_bytes != 0
+                    or not 0 < aaf.bit_depth <= bytes_per_sample * 8):
+                self._reject_avtp(sid, aaf)
+                return
+            samples_per_pkt = aaf.data_len // frame_bytes
+            fmt_key = (aaf.format, aaf.nsr, aaf.channels, aaf.bit_depth)
+
+            if known is not None:
+                # Record what is on the wire before any decode decision, so a cross-check cannot pass on the packets
+                # that happened to be accepted. Packet size may only vary by one sample where the packet rate does not
+                # divide the sample rate evenly (44.1 kHz: 5/6 samples); otherwise a change cannot be decoded into the
+                # same WAV, like a changed format.
+                self._observe(known.stats["avb_observed"], "samples_per_frame", samples_per_pkt)
+                st0 = self._avtp_state[sid]
+                tolerance = 1 if sample_rate % 8000 else 0
+                if fmt_key != st0["fmt_key"] or abs(samples_per_pkt - st0["samples_per_pkt"]) > tolerance:
+                    self._reject_avtp(sid, aaf)
+                    return
+
+            if known is None:
+                self.avtp_skipped.pop(sid, None)
+                vlan_id, pcp = AvtpParser.vlan_info(buf)
+                meta = StreamMetadata(
+                    ssrc=sid, src_ip=buf[6:12].hex(':'), dst_ip=buf[0:6].hex(':'), dst_port=0,
+                    src_mac=buf[6:12].hex(':'), dst_mac=buf[0:6].hex(':'), protocol="AVB (AAF)",
+                    encoding=encoding, sample_rate=sample_rate, channels=aaf.channels,
+                    ptime=samples_per_pkt / sample_rate * 1000.0, payload_type=0,
+                    vlan_id=vlan_id, pcp=pcp, bit_depth=aaf.bit_depth,
+                    samples_per_frame=samples_per_pkt
+                )
+                self.streams[sid] = AudioStream(metadata=meta)
+                # last_seq/ext_seq: sequence high-water mark (8-bit raw / unwrapped)
+                # cum_next: samples carried by all packets before the next one (media time is counted in samples)
+                # ref_ns/ref_cum: last packet that carried a valid avtp_timestamp (unwrapped ns / its sample count)
+                self._avtp_state[sid] = {
+                    "fmt_key": fmt_key, "samples_per_pkt": samples_per_pkt, "late_run": 0,
+                    "late_buf": [], "late_logged": 0,
+                    "last_seq": aaf.seq, "ext_seq": aaf.seq, "cum_next": 0,
+                    "ref_ns": aaf.avtp_timestamp if aaf.timestamp_valid else 0, "ref_cum": 0,
+                    "phase": 0 if aaf.timestamp_valid else None,
+                }
+                # Every value seen on the wire, so later cross-checks cannot pass on the first packet alone
+                self.streams[sid].stats["avb_observed"] = {
+                    "dst_macs": [buf[0:6].hex(':')], "vlan_ids": [vlan_id], "samples_per_frame": [samples_per_pkt],
+                    "rejected_packets": 0, "rejected_formats": [], "truncated": False,
+                    "snaplen_truncated_packets": 0}
+                ext_seq = aaf.seq
+                cum_at = 0
+            else:
+                st = self._avtp_state[sid]
+                d = (aaf.seq - st["last_seq"]) & 0xFF
+                # 再同期の直後は、保留から戻した先頭パケットを「前方への大きな飛び」として受け入れる
+                force_forward = st.pop("force_forward", False)
+                # 欠落が 240 個以上だと、再同期を待つ 16 個の途中で連番が一周して「順番どおり」に見えてしまう。
+                # 8bit の連番だけでは区別できないため、そこは少なく数える（マニュアルの制限事項に記載）。
+                if d >= 128 and not force_forward:
+                    # Behind the high-water mark: late or duplicated packet. The WAV builder cannot reorder, so drop it.
+                    st["late_run"] += 1
+                    if st["late_run"] < self.AVTP_RESYNC_RUN:
+                        # 本当は大量欠落の後の正常パケットかもしれないので、再同期に備えて保留しておく
+                        st["late_buf"].append((ts, buf, l2_len, offset))
+                        log = self.streams[sid].error_log
+                        if len(log) < self.AVTP_OOO_LOG_LIMIT:
+                            log.append({"ts": ts, "type": "OOO", "seq": aaf.seq, "count": 0})
+                            st["late_logged"] += 1
+                        return
+                    # Persistently "behind" means it was really a long forward jump (burst loss): resynchronize.
+                    # 保留したパケットは遅着ではなかったので、OOO 記録を取り消して到着順に処理し直す。
+                    # こうしないと正常な 15 パケットが無音になり、欠落数もその分多く数えられる。
+                    replay = st["late_buf"]
+                    log = self.streams[sid].error_log
+                    for _ in range(st["late_logged"]):
+                        log.pop()
+                    st.update(late_run=0, late_buf=[], late_logged=0, force_forward=True)
+                    for pending in replay:
+                        self._handle_avtp(*pending)
+                    self._handle_avtp(ts, buf, l2_len, offset)
+                    return
+                if d == 0:
+                    return  # duplicate of the newest packet: must not move the timestamp reference
+                # 順番どおりのパケットが来たので、保留していたものは本当の遅着だった
+                st.update(late_run=0, late_buf=[], late_logged=0)
+                ext_seq = st["ext_seq"] + d
+                # Lost packets are assumed to have carried the stream's first packet size
+                cum_at = st["cum_next"] + (d - 1) * st["samples_per_pkt"]
+                st.update(last_seq=aaf.seq, ext_seq=ext_seq)
+
+            st = self._avtp_state[sid]
+            stream = self.streams[sid]
+            # Predict this packet's media time from the last valid timestamp and the samples carried since, then
+            # resolve the 32-bit ns wrap (~4.29 s) toward the prediction. This stays correct across packet loss,
+            # for varying packet sizes, and for sparse streams where avtp_timestamp is only valid (tv=1) on some packets.
+            pred_ns = st["ref_ns"] + round((cum_at - st["ref_cum"]) * 1e9 / sample_rate)
+            if aaf.timestamp_valid:
+                if st["phase"] is None:
+                    # First valid timestamp after tv=0 packets: align the timestamp clock to our relative media
+                    # clock here, so the jump between the two epochs is not mistaken for jitter.
+                    st["phase"] = aaf.avtp_timestamp - pred_ns
+                delta = ((aaf.avtp_timestamp - st["phase"] - pred_ns) + 0x80000000) % 0x100000000 - 0x80000000
+                ext_ns = pred_ns + delta
+                st.update(ref_ns=ext_ns, ref_cum=cum_at)
+            else:
+                ext_ns = pred_ns
+            st["cum_next"] = cum_at + samples_per_pkt
+            # Convert ns to sample ticks so the RTP jitter formula (ticks / sample_rate) is reused
+            media_ts = round(ext_ns * sample_rate / 1e9)
+
+            self._analyze_packet_timing(stream, _AvtpPdu(ext_seq, media_ts, aaf.payload), ts, offset + l2_len, None)
+        except Exception as e:
+            # 1パケットの異常で解析全体は止めないが、握りつぶさず種類ごとに件数を残して画面とレポートに出す
+            key = f"{type(e).__name__}: {e}"[:200]
+            if key in self.avtp_errors or len(self.avtp_errors) < self.AVTP_ERROR_KINDS_LIMIT:
+                self.avtp_errors[key] = self.avtp_errors.get(key, 0) + 1
+
     def _analyze_packet_timing(self, stream, rtp, ts, rtp_offset, ttl):
         # Discard duplicate packets (e.g. from VLAN mirroring), ignore if same sequence
         if stream.packets and stream.packets[-1].seq == rtp.seq:
@@ -334,8 +552,9 @@ class PcapAnalyzer:
         )
         stream.packets.append(pkt_info)
         stream.stats["max_jitter"] = max(stream.stats["max_jitter"], jitter)
-        stream.stats["min_ttl"] = min(stream.stats["min_ttl"], ttl)
-        stream.stats["max_ttl"] = max(stream.stats["max_ttl"], ttl)
+        if ttl is not None:  # L2 (AVB) streams have no TTL
+            stream.stats["min_ttl"] = min(stream.stats["min_ttl"], ttl)
+            stream.stats["max_ttl"] = max(stream.stats["max_ttl"], ttl)
 
     def load_payloads(self, ssrc: int) -> List[Tuple[int, bytes]]:
         """For WAV export (batch load)"""

@@ -17,7 +17,7 @@ from backend.engine.ans_crosscheck import build_ans_context
 from backend.engine.inventory import build_inventory, render_inventory_txt, write_inventory
 
 class AoIPScopeCLI:
-    VERSION = "0.11.0"
+    VERSION = "0.12.0"
 
     def __init__(self):
         # Auto-widening terminal on Windows to prevent Rich table truncation

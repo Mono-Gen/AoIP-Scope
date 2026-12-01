@@ -110,7 +110,10 @@ class ConsoleManager:
                 
                 pps = stream.stats.get("avg_packet_rate_pps", 0.0)
                 mbps = stream.stats.get("avg_bandwidth_mbps", 0.0)
-                bw_str = f"{pps:,.1f} pps\n({mbps:.3f} Mbps)"
+                # L2 = Ethernet ヘッダ込み（AVB）、L3 = IP/UDP/RTP 以上（AES67/Dante）。説明は表の下に出す
+                basis = stream.stats.get("bandwidth_basis")
+                basis_txt = f" {basis}" if basis else ""
+                bw_str = f"{pps:,.1f} pps\n({mbps:.3f} Mbps{basis_txt})"
 
                 table.add_row(
                     f"0x{ssrc:08X}\n[dim]{meta.protocol}[/dim]{vlan_str}",
@@ -125,7 +128,15 @@ class ConsoleManager:
                     ph_str
                 )
             self.console.print(table)
-            
+            bases = {s.stats.get("bandwidth_basis") for s in streams.values()}
+            if bases & {"L2", "L3"}:
+                # 基準の違う Mbps 同士を比べて誤解しないよう、表に出た基準だけ説明する
+                legend = {"L2": "L2 = Ethernet frame incl. VLAN tag (AVB)",
+                          "L3": "L3 = IP/UDP/RTP and up (AES67/Dante)"}
+                self.console.print("[dim]Bandwidth basis: " +
+                                   "; ".join(legend[b] for b in ("L2", "L3") if b in bases) +
+                                   ". Preamble, FCS and inter-frame gap are not included.[/dim]")
+
             # QoS alerts detail
             qos_issues = []
             for ssrc, stream in streams.items():
@@ -183,8 +194,13 @@ class ConsoleManager:
         gptp = getattr(analyzer, "gptp", None)
         gptp_report = gptp.get_report() if gptp is not None else None
         has_gptp = bool(gptp_report and gptp_report["frames"])
-        if ptp_report.get("messages", 0) or not has_gptp:
-            self.console.print(f"\n[bold]PTP Sync Status:[/bold] GM: [cyan]{ptp_report['current_gm']}[/cyan] | Changes: [yellow]{ptp_report['gm_changes_count']}[/yellow] | Health: {'[green]OK[/green]' if ptp_report['is_healthy'] else '[red]WARNING[/red]'}")
+        if not ptp_report.get("messages", 0) and not has_gptp:
+            self.console.print("\n[bold]PTP Sync Status:[/bold] [dim]not present (no PTP or gPTP in this capture)[/dim]")
+        elif ptp_report.get("messages", 0):
+            health = '[green]OK[/green]' if ptp_report['is_healthy'] else '[red]WARNING[/red]'
+            self.console.print(f"\n[bold]PTP Sync Status:[/bold] GM: [cyan]{ptp_report['current_gm']}[/cyan] | Changes: [yellow]{ptp_report['gm_changes_count']}[/yellow] | Health: {health}")
+            for issue in ptp_report.get("issues", []):
+                self.console.print(f"  [yellow]- {escape(issue)}[/yellow]")
         if has_gptp:
             self._show_gptp_status(gptp_report)
         

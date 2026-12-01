@@ -112,6 +112,8 @@ class ReportGenerator:
                     "avg_jitter_ms":  avg_jitter_ms,
                     "max_jitter_ms":  max_jitter_ms,
                     "avg_bandwidth_mbps": stream.stats.get("avg_bandwidth_mbps", 0.0),
+                    # "L2" = Ethernet フレーム（VLAN タグ込み、AVB） / "L3" = IP/UDP/RTP 以上（AES67/Dante）
+                    "bandwidth_basis": stream.stats.get("bandwidth_basis"),
                     "avg_packet_rate_pps": stream.stats.get("avg_packet_rate_pps", 0.0),
                     "duration_sec":   duration_sec
                 },

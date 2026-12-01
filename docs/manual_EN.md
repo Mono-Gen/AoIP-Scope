@@ -70,6 +70,7 @@ Performs in-depth diagnostics on the captured PCAP/PCAPNG file. Offline analysis
 - `--mono` : The 1-based channel number to extract as a single mono WAV file from a multi-channel stream.
 - `--ch` : A comma-separated list of channel numbers to extract as a stereo or multi-channel WAV file (e.g., `--ch 3,4` extracts channels 3 and 4 as a stereo WAV).
 - `--report` : Generates a detailed JSON diagnostic report.
+  - Bandwidth (Mbps) is counted on a different basis per protocol, shown as `L2` or `L3` next to the value (and as `bandwidth_basis` in the report): `L2` for AVB is the Ethernet frame including the VLAN tag; `L3` for AES67 / Dante is IP/UDP/RTP and up. Preamble, FCS and inter-frame gap are not included in either, so compare Mbps values only between streams of the same basis.
 - `--inventory [TXT]` : Writes a plain-text inventory of the capture: file and time range, packet counts by protocol (EtherType, AVTP subtype, IP / UDP use), source devices (MAC, IPv4, mDNS name, which audio stream they send), audio streams, SAP announcements, clock (PTP / gPTP) and decode notes. Without a file name it is saved as `<capture name>_inventory.txt` in the current directory. When only `--inventory` is given, no WAV is extracted.
 
 **Example (Perform full stream analysis and summary display):**

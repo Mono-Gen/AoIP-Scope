@@ -154,6 +154,9 @@ class PcapAnalyzer:
             
             stream.stats["avg_bandwidth_mbps"] = round(avg_bandwidth_mbps, 3)
             stream.stats["avg_packet_rate_pps"] = round(avg_packet_rate_pps, 1)
+            # 帯域の数え方はプロトコルで異なり、そのままでは比べられないので基準を明記する。
+            # 過去の版と数値を変えないため、計算方法そのものは変えない。
+            stream.stats["bandwidth_basis"] = "L2" if is_avb else "L3"
 
     def _run_pcapng(self, f):
         f.seek(0)

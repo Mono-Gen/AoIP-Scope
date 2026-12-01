@@ -181,7 +181,10 @@ class ConsoleManager:
         self.console.print(f"\n[bold]PTP Sync Status:[/bold] GM: [cyan]{ptp_report['current_gm']}[/cyan] | Changes: [yellow]{ptp_report['gm_changes_count']}[/yellow] | Health: {'[green]OK[/green]' if ptp_report['is_healthy'] else '[red]WARNING[/red]'}")
         
         # IGMP Status
-        last_ts = max((s.packets[-1].pcap_ts for s in streams.values() if s.packets), default=0.0)
+        # キャプチャ全体の最後のパケット時刻で判定する（インベントリと同じ基準。音声ストリームが無くても正しく測れる）
+        census_last = getattr(getattr(analyzer, "census", None), "last_ts", None)
+        last_ts = census_last if census_last is not None else \
+            max((s.packets[-1].pcap_ts for s in streams.values() if s.packets), default=0.0)
         igmp_report = analyzer.igmp.get_report(last_ts)
         self.console.print(f"\n[bold]IGMP & Network Health:[/bold]")
         self.console.print(f"Querier Status: {igmp_report['status_msg']}")
@@ -194,23 +197,16 @@ class ConsoleManager:
 
     def _show_avtp_diagnostics(self, analyzer):
         """AVB パケットを解析に使えなかった理由を表示する（ストリームが表に出ない理由を利用者が追えるように）。"""
-        lines = []
-        for sid, reason in getattr(analyzer, "avtp_skipped", {}).items():
-            lines.append(f"Stream 0x{sid:016X} not analyzed: {escape(reason)}")
-        for sid, stream in analyzer.streams.items():
-            obs = stream.stats.get("avb_observed") or {}
-            if obs.get("snaplen_truncated_packets"):
-                lines.append(f"Stream 0x{sid:016X}: {obs['snaplen_truncated_packets']} packet(s) truncated by the capture "
-                             "(snaplen too small); counted as loss")
-            if obs.get("rejected_packets"):
-                lines.append(f"Stream 0x{sid:016X}: {obs['rejected_packets']} packet(s) with a different or "
-                             "malformed format were not decoded")
-        for msg, count in getattr(analyzer, "avtp_errors", {}).items():
-            lines.append(f"Internal error while decoding AVTP ({count} packet(s)): {escape(msg)}")
+        # 文言はインベントリ TXT と共通（同じ内容を2か所で組み立てない）
+        try:
+            from backend.engine.inventory import avtp_notes
+        except ImportError:
+            from engine.inventory import avtp_notes
+        lines = avtp_notes(analyzer)
         if lines:
             self.console.print(f"\n[bold yellow]{self.safe_warn_icon} AVB/AVTP Decode Notes:[/bold yellow]")
             for line in lines:
-                self.console.print(f"  [yellow]- {line}[/yellow]")
+                self.console.print(f"  [yellow]- {escape(line)}[/yellow]")
 
     def show_ans_summary(self, ans):
         """Device-reported (.ans) section. Always carries the caveat; never mixed into the measured tables."""

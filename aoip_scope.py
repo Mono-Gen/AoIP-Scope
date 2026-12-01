@@ -14,6 +14,7 @@ from backend.ui.console_manager import ConsoleManager
 from backend.engine.report_generator import ReportGenerator
 from backend.engine.live_capture import LiveCapture
 from backend.engine.ans_crosscheck import build_ans_context
+from backend.engine.inventory import build_inventory, render_inventory_txt, write_inventory
 
 class AoIPScopeCLI:
     VERSION = "0.11.0"
@@ -40,7 +41,10 @@ class AoIPScopeCLI:
         parser_analyze.add_argument("--ch", help="Channels to extract (e.g., 1,2 or 5)", default=None)
         parser_analyze.add_argument("--mono", type=int, help="Extract a single channel as mono")
         parser_analyze.add_argument("--out", help="Output WAV filename")
-        parser_analyze.add_argument("--report", action="store_true", help="Generate detailed JSON/Text report")
+        parser_analyze.add_argument("--report", action="store_true", help="Generate detailed JSON report")
+        parser_analyze.add_argument("--inventory", nargs="?", const="", default=None, metavar="TXT",
+                                    help="Write a plain-text inventory of the capture (protocols, devices, streams, clock). "
+                                         "Default file: <pcap name>_inventory.txt")
         parser_analyze.add_argument("--ans", help="Optional Hive .ans network-state dump (AVB/Milan). Shown as a device-reported snapshot and cross-checked against the capture")
         parser_analyze.add_argument("--manual", action="store_true", help="Override metadata with manual params")
         parser_analyze.add_argument("--rate", type=int, default=48000, help="Manual sample rate (default: 48000)")
@@ -234,6 +238,10 @@ class AoIPScopeCLI:
         if ans_ctx is not None:
             self.ui.show_ans_summary(ans_ctx)
 
+        # インベントリは音声ストリームが無いキャプチャでも役に立つので、ストリーム有無の判定より前に書く
+        if args.inventory is not None:
+            self.write_inventory(analyzer, args, ans_ctx)
+
         if not analyzer.streams:
             self.ui.print_warning("\nNo active RTP streams found. Control plane discovery finished.")
             if args.report and ans_ctx is not None:
@@ -244,8 +252,13 @@ class AoIPScopeCLI:
         if args.list:
             return
 
+        # --inventory だけを指定したときは、ストリームが1本でも WAV を勝手に書き出さず、
+        # 複数ストリーム時の「--ssrc を指定して」という抽出の案内も出さない（抽出系の引数があるときだけ抽出）
+        wants_audio = any(v is not None for v in (args.ssrc, args.out, args.mono, args.ch))
+        skip_audio = args.inventory is not None and not wants_audio
+
         # Determine target SSRC
-        target_ssrc = self._determine_target_ssrc(args, analyzer)
+        target_ssrc = None if skip_audio else self._determine_target_ssrc(args, analyzer)
 
         # Report generation
         if args.report:
@@ -255,6 +268,25 @@ class AoIPScopeCLI:
         # Audio extraction
         if target_ssrc:
             self.extract_audio(analyzer, target_ssrc, args)
+
+    def write_inventory(self, analyzer, args, ans_ctx):
+        path = args.inventory or os.path.splitext(os.path.basename(args.pcap))[0] + "_inventory.txt"
+        # 入力ファイル（キャプチャや .ans）を出力先に指定された場合は、上書きして元データを失わないよう拒否する
+        for src in (args.pcap, args.ans):
+            if src and os.path.exists(path) and os.path.exists(src) and os.path.samefile(path, src):
+                self.ui.print_error(f"Refusing to write the inventory over the input file {path}. "
+                                    "Pass a different file name with --inventory.")
+                return
+        # 整形は try の外: 整形の不具合を「書き込めない」と取り違えて案内しないため
+        text = render_inventory_txt(build_inventory(analyzer, args.pcap, ans=ans_ctx, tool_version=self.VERSION))
+        try:
+            write_inventory(path, text)
+        except OSError as e:
+            # 書けなくても解析結果の表示は済んでいるので、理由と対処を示して続ける
+            self.ui.print_error(f"Could not write the inventory to {path}: {e.strerror or e}. "
+                                "Check the folder exists and is writable, or pass another path with --inventory.")
+            return
+        self.ui.console.print(f"[bold cyan]Inventory written:[/bold cyan] [underline]{path}[/underline]")
 
     def _determine_target_ssrc(self, args, analyzer):
         if args.ssrc:

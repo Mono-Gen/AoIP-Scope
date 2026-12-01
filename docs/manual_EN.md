@@ -70,6 +70,7 @@ Performs in-depth diagnostics on the captured PCAP/PCAPNG file. Offline analysis
 - `--mono` : The 1-based channel number to extract as a single mono WAV file from a multi-channel stream.
 - `--ch` : A comma-separated list of channel numbers to extract as a stereo or multi-channel WAV file (e.g., `--ch 3,4` extracts channels 3 and 4 as a stereo WAV).
 - `--report` : Generates a detailed JSON diagnostic report.
+- `--inventory [TXT]` : Writes a plain-text inventory of the capture: file and time range, packet counts by protocol (EtherType, AVTP subtype, IP / UDP use), source devices (MAC, IPv4, mDNS name, which audio stream they send), audio streams, SAP announcements, clock (PTP / gPTP) and decode notes. Without a file name it is saved as `<capture name>_inventory.txt` in the current directory. When only `--inventory` is given, no WAV is extracted.
 
 **Example (Perform full stream analysis and summary display):**
 ```powershell
@@ -102,6 +103,13 @@ Performs in-depth diagnostics on the captured PCAP/PCAPNG file. Offline analysis
 .\aoip_scope.exe analyze ./raw_capture.pcapng --report
 ```
 *The diagnostic report will be saved automatically in the current directory as `report_YYYYMMDD_HHMMSS.json`.*
+
+**Example (Write an inventory of what the capture contains):**
+```powershell
+.\aoip_scope.exe analyze ./raw_capture.pcapng --inventory
+.\aoip_scope.exe analyze ./raw_capture.pcapng --inventory ./site_survey.txt
+```
+*The text is UTF-8 and is meant to be pasted into tickets or reports. Times are shown in the local time zone of the PC with its UTC offset. gPTP frames are counted but not analyzed. With `--ans`, device names from the dump are added to matching streams and marked as reported, not measured. Up to 1,000 source MACs are listed individually; the rest are summarized in one line. For captures that are not Ethernet (e.g. raw IP or Linux "any" interface), only the totals are given. If the file is cut short, the counts cover the packets before that point and this is stated under [Notes]. The inventory is never written over the input capture or `.ans` file.*
 
 **AVB / Milan (IEEE 1722 AAF) streams:**
 AVB streams run directly on Ethernet (EtherType `0x22F0`), not on IP/UDP/RTP, so they are listed with the protocol `AVB (AAF)`. The format (sample rate, channels, bit depth) is read from the AAF header and is never guessed.

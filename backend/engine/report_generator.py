@@ -23,7 +23,9 @@ class ReportGenerator:
         capture_duration = round(capture_end - capture_start, 3) if (capture_start and capture_end) else None
 
         # Current timestamp used for IGMP health check
-        current_ts = capture_end or 0.0
+        # 画面表示・インベントリと同じく、キャプチャ全体の最後のパケット時刻を基準にする
+        census_last = getattr(getattr(analyzer, "census", None), "last_ts", None)
+        current_ts = census_last if census_last is not None else (capture_end or 0.0)
 
         data = {
             "tool_version": ReportGenerator.VERSION,

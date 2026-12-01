@@ -13,6 +13,7 @@ try:
     from .igmp_analyzer import IGMPAnalyzer
     from .payload_analyzer import PayloadAnalyzer
     from .avtp_parser import AvtpParser, AAF_NSR_HZ, AAF_FORMAT_ENCODING
+    from .traffic_census import TrafficCensus
 except ImportError:
     from models.stream import AudioStream, StreamMetadata, PacketInfo
     from engine.sdp_parser import SdpParser
@@ -22,6 +23,7 @@ except ImportError:
     from engine.igmp_analyzer import IGMPAnalyzer
     from engine.payload_analyzer import PayloadAnalyzer
     from engine.avtp_parser import AvtpParser, AAF_NSR_HZ, AAF_FORMAT_ENCODING
+    from engine.traffic_census import TrafficCensus
 
 class _AvtpPdu:
     """RTP-compatible view of an AVTP PDU so that _analyze_packet_timing can be shared."""
@@ -44,6 +46,12 @@ class PcapAnalyzer:
         self.ptp = PTPAnalyzer()
         self.mdns = MDNSParser()
         self.igmp = IGMPAnalyzer()
+        # 全パケットの種類別件数（インベントリ出力用）
+        self.census = TrafficCensus()
+        # ファイルを最後まで読めなかった理由（None = 最後まで読めた）
+        self.read_error = None
+        # 読み込み後の集計（帯域・ペイロード検査など）で起きたエラー（None = 問題なし）
+        self.analysis_error = None
         # AVB/Milan: per-stream state for unwrapping the 8-bit sequence and the 32-bit ns timestamp
         self._avtp_state: Dict[int, dict] = {}
         # AVTP audio streams that were seen but cannot be decoded: stream_id -> reason
@@ -61,17 +69,21 @@ class PcapAnalyzer:
                 header = f.read(24)
                 if len(header) < 24: return
                 magic = struct.unpack("<I", header[:4])[0]
-                
+
                 # PCAPNG check
                 if magic == 0x0A0D0D0A:
                     self._run_pcapng(f)
                 else:
                     self._run_pcap_manual(f, magic)
-                    
+        except Exception as e:
+            # 途中で読めなくなっても、読めた分の解析結果は出す。理由は記録してインベントリ等に表示する
+            self.read_error = str(e) or type(e).__name__
+            print(f"Critical error reading PCAP: {e}")
+        try:
             self._post_process()
         except Exception as e:
-            # Only print critical errors
-            print(f"Critical error reading PCAP: {e}")
+            self.analysis_error = str(e) or type(e).__name__
+            print(f"Critical error analyzing PCAP: {e}")
 
     def _post_process(self):
         """Post-analysis: mDNS verification and heuristic analysis"""
@@ -142,6 +154,7 @@ class PcapAnalyzer:
     def _run_pcapng(self, f):
         f.seek(0)
         pcap = dpkt.pcapng.Reader(f)
+        self.census.linktype = pcap.datalink()
         for ts, buf in pcap:
             # dpkt.pcapng reads blocks and yields packet payload.
             # f.tell() is exactly at the end of the current block.
@@ -156,15 +169,23 @@ class PcapAnalyzer:
     def _run_pcap_manual(self, f, magic):
         endian = '<' if magic in (0xA1B2C3D4, 0xA1B23C4D, 0xD4C3B2A1, 0x4D3CB2A1) else '>'
         nano_ts = magic in (0xA1B23C4D, 0x4D3CB2A1)  # nanosecond精度PCAP
+        f.seek(20)
+        # グローバルヘッダの最後の 4 バイトがリンク種別（下位 16 bit。上位は FCS 情報等）
+        self.census.linktype = struct.unpack(f"{endian}I", f.read(4))[0] & 0xFFFF
         f.seek(24) # Skip PCAP global header
         while True:
             pkt_hdr_start = f.tell()
             pkt_header = f.read(16)
-            if len(pkt_header) < 16: break
+            if len(pkt_header) < 16:
+                if pkt_header:
+                    self.read_error = "the file ends in the middle of a packet header (truncated capture)"
+                break
             ts_sec, ts_usec, incl_len, _ = struct.unpack(f"{endian}IIII", pkt_header)
             ts = ts_sec + (ts_usec / 1e9 if nano_ts else ts_usec / 1e6)
             buf = f.read(incl_len)
-            if len(buf) < incl_len: break
+            if len(buf) < incl_len:
+                self.read_error = "the file ends in the middle of a packet (truncated capture)"
+                break
             self._process_packet(ts, buf, pkt_hdr_start + 16)
             if self.progress_cb: self.progress_cb(f.tell(), self.total_size)
 
@@ -172,6 +193,8 @@ class PcapAnalyzer:
         try:
             # IGMP の経過時間はキャプチャ全体の開始時刻から測る
             self.igmp.note_packet(ts)
+            # インベントリ用の件数（解析結果には影響しない）
+            self.census.add(ts, buf)
             if len(buf) < 14: return
 
             # Layer 2: AVTP (AVB/Milan) is not IP based

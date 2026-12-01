@@ -13,6 +13,7 @@ A high-precision command-line analysis and live capture tool for AoIP (AES67, Da
 - **Optional Hive `.ans` Cross-Check**: For AVB / Milan captures, `--ans <file>` reads a Hive (AVDECC controller) network-state dump and shows it next to the measurements as a *device-reported snapshot* (device names, connections, declared stream format). Each field is cross-checked against the capture; the dump is never used to change what was measured.
 - **Live Packet Capture**: Memory-safe streaming capture supporting both passive monitoring (Mirror mode) and active multicast subscription (IGMPv2 Join/Leave).
 - **Diagnostics Reporting**: Automatic discovery of Dante & network devices via mDNS, SAP/SDP stream discovery, and customizable JSON report export.
+- **Capture Inventory (TXT)**: `--inventory` writes a plain-text summary of what a capture contains — packet counts by protocol, source devices, audio streams and clock — ready to paste into tickets or reports.
 - **Sleek CLI Interface**: Beautiful console formatting, table views, and real-time progress indicators powered by `rich`.
 - **Interactive REPL Mode**: Launch without any arguments to enter an interactive shell and run consecutive commands (analysis, WAV extraction, interface listing) without restarting the process.
 
@@ -65,6 +66,11 @@ python aoip_scope.py analyze path/to/capture.pcapng --ssrc 0x4B3D2A1C --ch 3,4 -
 To generate a detailed JSON diagnostic report:
 ```bash
 python aoip_scope.py analyze path/to/capture.pcapng --report
+```
+
+To write a plain-text inventory of the capture (saved as `<capture name>_inventory.txt`):
+```bash
+python aoip_scope.py analyze path/to/capture.pcapng --inventory
 ```
 
 Launch without any arguments to enter **Interactive Mode (REPL)** and run the commands above consecutively without restarting the process:

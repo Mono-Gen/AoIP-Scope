@@ -136,6 +136,9 @@ def build_inventory(analyzer, pcap_path: str, ans=None, tool_version: Optional[s
 
     ptp_present = census.udp_kinds.get("PTP (319/320)", 0) > 0
     ptp = analyzer.ptp.get_report() if ptp_present else None
+    # gPTP は解析器が 0x88F7 フレームを受け取ったときだけ出す（UDP の PTP とは別枠）
+    gptp_analyzer = getattr(analyzer, "gptp", None)
+    gptp = gptp_analyzer.get_report() if gptp_analyzer is not None and gptp_analyzer.frames else None
     igmp = analyzer.igmp.get_report(census.last_ts or 0.0)
 
     return {
@@ -179,6 +182,7 @@ def build_inventory(analyzer, pcap_path: str, ans=None, tool_version: Optional[s
         "clock": {
             "ptp": ptp,
             "gptp_frames": census.ethertypes.get(0x88F7, 0),
+            "gptp": gptp,
         },
         "igmp": igmp["status_msg"],
         "notes": capture_notes(analyzer) + avtp_notes(analyzer),
@@ -283,12 +287,45 @@ def render_inventory_txt(inv: dict) -> str:
     else:
         out.append("  PTP (UDP)   : not present")
     g = inv["clock"]["gptp_frames"]
-    out.append(f"  gPTP (L2)   : {g:,} frames present, not analyzed" if g else "  gPTP (L2)   : not present")
+    out += _gptp_lines(inv["clock"].get("gptp"), g)
     out.append(f"  IGMP        : {inv['igmp']}")
 
     out += ["", "[Notes]"]
     out += [f"  - {n}" for n in inv["notes"]] or ["  none"]
     return "\n".join(out) + "\n"
+
+
+def _gptp_lines(gptp: Optional[dict], frames: int) -> List[str]:
+    """[Clock] 節の gPTP (L2) 部分。"""
+    if not gptp:
+        return [f"  gPTP (L2)   : {frames:,} frames present, not analyzed" if frames else "  gPTP (L2)   : not present"]
+    pad = " " * 16
+    if gptp["gm_priority1"] is not None:
+        lines = [f"  gPTP (L2)   : GM {gptp['current_gm']}, domain {gptp['domain']}, "
+                 f"GM changes {gptp['gm_changes_count']}, {'OK' if gptp['is_healthy'] else 'WARNING'}",
+                 f"{pad}priority1 {gptp['gm_priority1']}, priority2 {gptp['gm_priority2']}, "
+                 f"class {gptp['gm_clock_class']}, accuracy {gptp['gm_clock_accuracy']}, "
+                 f"steps removed {gptp['steps_removed']}"]
+    else:
+        lines = [f"  gPTP (L2)   : GM unknown (no Announce), {'OK' if gptp['is_healthy'] else 'WARNING'}"]
+    for s in gptp["sync_senders"][:5]:
+        avg = f"{s['avg_sync_interval_ms']:.1f} ms" if s["avg_sync_interval_ms"] is not None else "n/a"
+        nominal = f"{s['nominal_interval_ms']:g} ms" if s["nominal_interval_ms"] is not None else "n/a"
+        lines.append(f"{pad}Sync from {s['port']}: {s['sync_count']:,} Sync / {s['follow_up_count']:,} Follow_Up, "
+                     f"avg interval {avg} (nominal {nominal})")
+    if len(gptp["sync_senders"]) > 5:
+        lines.append(f"{pad}... and {len(gptp['sync_senders']) - 5} more Sync sender(s)")
+    msgs = ", ".join(f"{k} {n:,}" for k, n in gptp["messages"].items())
+    lines.append(f"{pad}{gptp['frames']:,} frames: {msgs or 'none decoded'}")
+    other = []
+    if gptp["non_gptp_frames"]:
+        other.append(f"{gptp['non_gptp_frames']:,} non-802.1AS PTP frame(s) not analyzed")
+    if gptp["malformed_frames"]:
+        other.append(f"{gptp['malformed_frames']:,} malformed frame(s)")
+    if other:
+        lines.append(pad + "; ".join(other))
+    lines += [f"{pad}! {clean(i)}" for i in gptp["health_issues"]]
+    return lines
 
 
 def write_inventory(path: str, text: str):

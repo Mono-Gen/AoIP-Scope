@@ -37,6 +37,8 @@ class ReportGenerator:
                 "duration_sec": capture_duration
             },
             "ptp_analysis": analyzer.ptp.get_report(),
+            # gPTP (IEEE 802.1AS, L2)。UDP の PTP とは別に出す
+            "gptp_analysis": analyzer.gptp.get_report(),
             "igmp_analysis": analyzer.igmp.get_report(current_ts),
             "mdns_devices": analyzer.mdns.dante_devices,
             # AVB パケットを使えなかった理由（ストリーム単位の内訳は各ストリームの format.observed）

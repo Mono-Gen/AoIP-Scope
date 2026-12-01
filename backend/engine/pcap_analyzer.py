@@ -7,7 +7,7 @@ from typing import Dict, List, Tuple
 try:
     from backend.models.stream import AudioStream, StreamMetadata, PacketInfo
     from .sdp_parser import SdpParser
-    from .ptp_analyzer import PTPAnalyzer
+    from .ptp_analyzer import PTPAnalyzer, GPTPAnalyzer, gptp_l2_header_len
     from .mdns_parser import MDNSParser
     from .heuristic_analyzer import HeuristicAnalyzer
     from .igmp_analyzer import IGMPAnalyzer
@@ -17,7 +17,7 @@ try:
 except ImportError:
     from models.stream import AudioStream, StreamMetadata, PacketInfo
     from engine.sdp_parser import SdpParser
-    from engine.ptp_analyzer import PTPAnalyzer
+    from engine.ptp_analyzer import PTPAnalyzer, GPTPAnalyzer, gptp_l2_header_len
     from engine.mdns_parser import MDNSParser
     from engine.heuristic_analyzer import HeuristicAnalyzer
     from engine.igmp_analyzer import IGMPAnalyzer
@@ -44,6 +44,8 @@ class PcapAnalyzer:
         self.streams: Dict[int, AudioStream] = {}
         self.sap_configs: Dict[str, StreamMetadata] = {}
         self.ptp = PTPAnalyzer()
+        # gPTP (IEEE 802.1AS, L2)。UDP の PTP とは別に集計する
+        self.gptp = GPTPAnalyzer()
         self.mdns = MDNSParser()
         self.igmp = IGMPAnalyzer()
         # 全パケットの種類別件数（インベントリ出力用）
@@ -212,6 +214,12 @@ class PcapAnalyzer:
             l2_len = AvtpParser.l2_header_len(buf)
             if l2_len is not None:
                 self._handle_avtp(ts, buf, l2_len, offset)
+                return
+
+            # Layer 2: gPTP (IEEE 802.1AS, EtherType 0x88F7)
+            l2_len = gptp_l2_header_len(buf)
+            if l2_len is not None:
+                self.gptp.process_packet(ts, buf[l2_len:])
                 return
 
             eth = dpkt.ethernet.Ethernet(buf)

@@ -248,3 +248,58 @@ class TestIGMPCaptureStart:
         report = igmp.get_report(current_ts=1_796_000_500.0)
         assert report["is_healthy"] is True
         assert report["status_msg"].startswith("N/A")
+
+
+# ---------------------------------------------------------------------------
+# PTPAnalyzer (UDP): 健全性の3値（判定しない / 問題あり / 問題なし）
+# ---------------------------------------------------------------------------
+
+from backend.engine.ptp_analyzer import PTPAnalyzer
+
+
+def ptp_msg(msg_type, gm_id=None, length=64):
+    """IEEE 1588-2008 の共通ヘッダ 34 バイト + 本文。Announce なら 53-60 に grandmasterIdentity を置く。"""
+    b = bytearray(length)
+    b[0] = msg_type
+    b[1] = 2  # versionPTP
+    if gm_id is not None:
+        b[47] = 128          # grandmasterPriority1
+        b[48] = 248          # clockClass
+        b[49] = 0x21         # clockAccuracy
+        b[52] = 128          # grandmasterPriority2
+        b[53:61] = gm_id
+    return bytes(b)
+
+
+class TestPTPHealth:
+    def test_no_ptp_is_not_judged(self):
+        r = PTPAnalyzer().get_report()
+        assert r["is_healthy"] is None and r["issues"] == []
+
+    def test_sync_without_announce_is_a_warning_not_ok(self):
+        p = PTPAnalyzer()
+        for n in range(10):
+            p.process_packet(100.0 + n * 0.125, ptp_msg(0))      # 125 ms 間隔の Sync のみ
+        r = p.get_report()
+        assert r["current_gm"] == "Unknown"
+        assert r["is_healthy"] is False
+        assert any("no Announce" in i for i in r["issues"])
+
+    def test_sync_and_announce_is_ok(self):
+        p = PTPAnalyzer()
+        gm = bytes.fromhex("001122fffe334455")
+        p.process_packet(100.0, ptp_msg(11, gm))
+        for n in range(10):
+            p.process_packet(100.0 + n * 0.125, ptp_msg(0))
+        r = p.get_report()
+        assert r["current_gm"] == "00:11:22:ff:fe:33:44:55"
+        assert r["is_healthy"] is True and r["issues"] == []
+
+    def test_bad_sync_interval_is_reported_with_reason(self):
+        p = PTPAnalyzer()
+        p.process_packet(100.0, ptp_msg(11, bytes(8)))
+        for n in range(10):
+            p.process_packet(100.0 + n * 0.5, ptp_msg(0))        # 500 ms 間隔は範囲外
+        r = p.get_report()
+        assert r["is_healthy"] is False
+        assert any("500.0 ms" in i for i in r["issues"])

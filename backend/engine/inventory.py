@@ -134,8 +134,8 @@ def build_inventory(analyzer, pcap_path: str, ans=None, tool_version: Optional[s
         devices.append({"mac": mac, "packets": info["packets"], "ipv4": list(info["ipv4"]),
                         "mdns_names": names, "talker_of": talker_streams.get(mac, [])})
 
-    ptp_present = census.udp_kinds.get("PTP (319/320)", 0) > 0
-    ptp = analyzer.ptp.get_report() if ptp_present else None
+    # ポート 319/320 宛てでも PTP として読めなかったもの（短すぎる等）は「PTP あり」に数えない
+    ptp = analyzer.ptp.get_report() if analyzer.ptp.messages else None
     # gPTP は解析器が 0x88F7 フレームを受け取ったときだけ出す（UDP の PTP とは別枠）
     gptp_analyzer = getattr(analyzer, "gptp", None)
     gptp = gptp_analyzer.get_report() if gptp_analyzer is not None and gptp_analyzer.frames else None
@@ -284,6 +284,8 @@ def render_inventory_txt(inv: dict) -> str:
     if ptp:
         out.append(f"  PTP (UDP)   : GM {ptp['current_gm']}, domain {ptp['domain']}, "
                    f"GM changes {ptp['gm_changes_count']}, {'OK' if ptp['is_healthy'] else 'WARNING'}")
+        for issue in ptp.get("issues", []):
+            out.append(f"                - {clean(issue)}")
     else:
         out.append("  PTP (UDP)   : not present")
     g = inv["clock"]["gptp_frames"]

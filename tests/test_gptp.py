@@ -366,7 +366,7 @@ class TestEndToEnd:
         assert "PTP Sync Status" not in out
 
     def test_console_without_any_ptp_keeps_udp_line(self, tmp_path):
-        # PTP も gPTP も無いキャプチャでは従来どおり UDP PTP の行だけを出す
+        # PTP も gPTP も無いキャプチャでは、PTP の行を1つだけ出して「無い」と明示する（GM: Unknown / OK とは出さない）
         path = tmp_path / "empty.pcap"
         write_pcap(path, [(T0, GPTP_DST + SRC_MAC + struct.pack(">H", 0x0806) + bytes(46))])
         a = PcapAnalyzer(str(path))
@@ -376,5 +376,6 @@ class TestEndToEnd:
         ui.console = Console(file=buf, width=200, color_system=None)
         ui.show_stream_table(a)
         out = buf.getvalue()
-        assert "PTP Sync Status: GM: Unknown" in out
-        assert "gPTP" not in out
+        assert "PTP Sync Status: not present" in out
+        assert "GM: Unknown" not in out
+        assert "gPTP (802.1AS) Status" not in out

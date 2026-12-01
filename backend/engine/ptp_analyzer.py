@@ -77,13 +77,19 @@ class PTPAnalyzer:
         intervals = self.status.sync_intervals
         avg_interval = sum(intervals) / len(intervals) if intervals else 0
         
-        is_healthy = True
+        # 健全性は3値: None = PTP が1つも無く判定しない / False = 問題あり / True = 問題なし。
+        # 以前は Announce が無くグランドマスター不明でも OK と出していたため、gPTP 側と同じく問題として扱う。
+        issues = []
         if intervals and not (80 <= avg_interval <= 160):
-            is_healthy = False
+            issues.append(f"average Sync interval {avg_interval:.1f} ms is outside 80-160 ms")
+        if self.messages and self.status.current_gm == "Unknown":
+            issues.append("no Announce seen (grandmaster unknown)")
+        is_healthy = None if not self.messages else not issues
         # AES67 recommends domain 0, but ST 2059-2 etc. may use domain 127, so trigger warning only
         non_default_domain = self.status.domain_number != 0
 
         return {
+            "issues": issues,
             "messages": self.messages,
             "current_gm": self.status.current_gm,
             "domain": self.status.domain_number,
